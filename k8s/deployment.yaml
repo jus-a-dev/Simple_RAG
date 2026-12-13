@@ -17,7 +17,7 @@ spec:
       containers:
         - name: simple-rag
           # Correct image name with underscore to match repo: simple_rag
-          image: ghcr.io/devn913/simple_rag:latest 
+          image: ghcr.io/jus-a-dev/simple_rag:latest 
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
