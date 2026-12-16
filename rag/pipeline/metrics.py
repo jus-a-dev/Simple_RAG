@@ -70,12 +70,18 @@ def retrieval_metrics(relevance, total_relevant, k):
 
 
 def gold_retrieval_metrics(retrieved_doc_ids, gold_doc_ids, k):
-    """Labelled metrics. Recall counts unique gold passages found, so a gold
-    passage split into several chunks is not counted twice."""
-    relevance = gold_relevance(retrieved_doc_ids, gold_doc_ids)
-    metrics = retrieval_metrics(relevance, len(gold_doc_ids), k)
-    found = {doc_id for doc_id in retrieved_doc_ids[:k] if doc_id in gold_doc_ids}
-    metrics['recall_at_k'] = len(found) / len(gold_doc_ids) if gold_doc_ids else None
+    """Labelled metrics. The labels are per passage but results are chunks, so a
+    gold passage split into several chunks can appear more than once. Recall, AP
+    and nDCG credit each gold passage only at its first rank (otherwise they can
+    exceed 1); precision@k stays chunk-level: every gold chunk is useful context."""
+    metrics = retrieval_metrics(gold_relevance(retrieved_doc_ids, gold_doc_ids), len(gold_doc_ids), k)
+    credited, seen = [], set()
+    for doc_id in retrieved_doc_ids:
+        credited.append(doc_id in gold_doc_ids and doc_id not in seen)
+        seen.add(doc_id)
+    metrics['recall_at_k'] = recall_at_k(credited, len(gold_doc_ids), k)
+    metrics['context_precision'] = average_precision(credited, len(gold_doc_ids), k)
+    metrics['ndcg_at_k'] = ndcg_at_k(credited, len(gold_doc_ids), k)
     return metrics
 
 

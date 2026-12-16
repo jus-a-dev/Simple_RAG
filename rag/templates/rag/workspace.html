@@ -197,6 +197,8 @@ td.num, th.num { text-align: right; white-space: nowrap; }
       <option value="corpus">SQuAD corpus</option>
       <option value="uploads">My documents</option>
     </select>
+    <label for="dash-k" class="muted">Live quality at k</label>
+    <select id="dash-k"></select>
     <button class="btn" id="refresh" type="button">Refresh</button>
     <span class="muted" id="dash-updated"></span>
   </div>
@@ -204,12 +206,12 @@ td.num, th.num { text-align: right; white-space: nowrap; }
   <div class="grid2">
     <div class="card">
       <h3>Latency by pipeline stage</h3>
-      <p class="desc">Milliseconds, over the last 500 live queries. Total is what a user waits for; the judge runs alongside and is not counted in it.</p>
+      <p class="desc">Milliseconds, over the last 500 live queries. Total is what a user waits for; the judge runs in the background and does not delay the answer.</p>
       <div class="chart-box"><canvas id="chart-stages"></canvas></div>
     </div>
     <div class="card">
       <h3>End-to-end latency per query</h3>
-      <p class="desc">Milliseconds, oldest to newest (last 100 queries).</p>
+      <p class="desc">Milliseconds, oldest to newest (your last 100 queries).</p>
       <div class="chart-box"><canvas id="chart-timeline"></canvas></div>
     </div>
   </div>
@@ -221,7 +223,7 @@ td.num, th.num { text-align: right; white-space: nowrap; }
     </div>
     <div class="card">
       <h3>Live retrieval quality</h3>
-      <p class="desc">Averages over live queries. Ground truth = labelled SQuAD questions; LLM judge = everything else (recall is pooled over the top 10 candidates).</p>
+      <p class="desc">Averages over live queries that used the selected k. Ground truth = labelled SQuAD questions; LLM judge = everything else (recall is pooled over the top 10 candidates).</p>
       <div class="table-wrap"><table id="quality-table"></table></div>
     </div>
   </div>
@@ -238,20 +240,22 @@ td.num, th.num { text-align: right; white-space: nowrap; }
     </div>
     <div class="card">
       <h3>Recent queries</h3>
-      <p class="desc">Latest live questions with their latency and quality.</p>
+      <p class="desc">Your latest questions with their latency and quality. Other visitors' questions are never shown.</p>
       <div class="table-wrap"><table id="recent-table"></table></div>
     </div>
   </div>
 </section>
 </main>
 
+{{ documents|json_script:"documents-data" }}
 <script>
 const URLS = {
   ask: "{% url 'rag:ask' %}", upload: "{% url 'rag:upload' %}", sample: "{% url 'rag:sample_question' %}",
-  metrics: "{% url 'rag:metrics' %}", del: id => `{% url 'rag:delete_upload' 0 %}`.replace('/0/', `/${id}/`),
+  metrics: "{% url 'rag:metrics' %}", quality: id => `{% url 'rag:query_quality' 0 %}`.replace('/0/', `/${id}/`),
+  del: id => `{% url 'rag:delete_upload' 0 %}`.replace('/0/', `/${id}/`),
 };
 const CSRF = document.querySelector('[name=csrfmiddlewaretoken]').value;
-let documents = {{ documents|safe }};
+let documents = JSON.parse(document.getElementById('documents-data').textContent);
 const $ = id => document.getElementById(id);
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const STAGES = [['embed', 'Query embedding', '--series-1'], ['search', 'Vector search', '--series-2'],
@@ -296,8 +300,15 @@ function renderDocs() {
     const del = el('button', {title: 'Delete', 'aria-label': `Delete ${d.title}`, text: '✕'});
     del.addEventListener('click', async () => {
       if (!confirm(`Delete ${d.title}?`)) return;
-      await fetch(URLS.del(d.id), {method: 'POST', headers: {'X-CSRFToken': CSRF}});
-      documents = documents.filter(x => x.id !== d.id); renderDocs();
+      del.disabled = true;
+      try {
+        const res = await fetch(URLS.del(d.id), {method: 'POST', headers: {'X-CSRFToken': CSRF}});
+        // 404 = already gone (e.g. deleted in another tab), so drop it from the list too.
+        if (!res.ok && res.status !== 404) throw new Error(`server returned ${res.status}`);
+        documents = documents.filter(x => x.id !== d.id);
+        $('upload-status').textContent = '';
+      } catch (e) { $('upload-status').textContent = `Could not delete ${d.title}: ${e.message}`; }
+      renderDocs();
     });
     list.append(el('div', {class: 'doc'}, el('div', {class: 'info'}, el('span', {class: 'name', title: d.title, text: d.title}),
                    el('span', {class: 'muted', text: info})), del));
@@ -360,10 +371,32 @@ $('composer').addEventListener('submit', async e => {
     const data = await res.json();
     pending.remove();
     if (!res.ok) { addMessage('bot err', data.error || 'Request failed'); return; }
-    renderAnswer(data); renderLast(data);
+    const node = renderAnswer(data); renderLast(data);
+    if (data.quality_pending) pollQuality(data, node);
   } catch (err) { pending.remove(); addMessage('bot err', `Request failed: ${err}`); }
   finally { $('send').disabled = false; }
 });
+let lastId = null;
+// The judge scores the retrieval after the answer is shown; fill the numbers in when they arrive.
+async function pollQuality(data, node) {
+  for (let attempt = 0; attempt < 45; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, attempt < 10 ? 1000 : 2000));
+    let quality;
+    try {
+      const res = await fetch(URLS.quality(data.id));
+      if (!res.ok) break;
+      quality = await res.json();
+    } catch (e) { continue; }
+    if (quality.quality_pending) continue;
+    data.metric_source = quality.metric_source; data.metrics = quality.metrics; data.latency_ms.judge = quality.judge_ms;
+    data.sources.forEach((s, i) => { s.relevant = quality.relevance[i]; });
+    const old = node.querySelector('details.sources'); const fresh = sourcesNode(data);
+    fresh.open = old.open; old.replaceWith(fresh);
+    break;
+  }
+  data.quality_pending = false;
+  if (lastId === data.id) renderLast(data);
+}
 function renderAnswer(data) {
   const body = document.createDocumentFragment();
   if (data.answer) body.append(answerNode(data.answer));
@@ -372,6 +405,10 @@ function renderAnswer(data) {
                 data.mode.replace('_', ' + '), data.llm_model].filter(Boolean).join(' · ');
   body.append(el('div', {class: 'meta', text: meta}));
   if (data.answer && data.error) body.append(el('div', {class: 'meta', text: data.error}));
+  body.append(sourcesNode(data));
+  return addMessage(`bot${data.answer ? '' : ' err'}`, body);
+}
+function sourcesNode(data) {
   const details = el('details', {class: 'sources'}, el('summary', {text: `${data.sources.length} retrieved passages`}));
   for (const s of data.sources) {
     const mark = s.relevant === true ? 'rel' : s.relevant === false ? 'irr' : '';
@@ -381,20 +418,21 @@ function renderAnswer(data) {
       el('b', {text: `[${s.rank}] ${s.title}${s.page ? `, p.${s.page}` : ''}`}),
       el('span', {class: 'muted', text: ` ${score}${tag}`}), el('div', {text: s.text})));
   }
-  body.append(details);
-  addMessage(`bot${data.answer ? '' : ' err'}`, body);
+  return details;
 }
 function renderLast(data) {
+  lastId = data.id;
   $('last-empty').hidden = true; $('last-body').hidden = false;
   const src = $('last-source'); src.replaceChildren();
   if (data.metric_source === 'gold') src.append(el('span', {class: 'badge gold', text: '✓ Scored against SQuAD ground truth'}));
   else if (data.metric_source === 'llm_judge') src.append(el('span', {class: 'badge', text: '⚖ Scored by LLM judge'}));
+  else if (data.quality_pending) src.append(el('span', {class: 'badge', text: '⏳ LLM judge is scoring…'}));
   else src.append(el('span', {class: 'badge', text: 'No quality score (unlabelled, judge off or unavailable)'}));
   const lat = data.latency_ms;
   const kv = $('lat-kv'); kv.replaceChildren();
   const rows = [['Query embedding', lat.embed], ['Vector search', lat.search], ['Rerank', lat.rerank],
                 ['Retrieval subtotal', lat.retrieval], ['LLM generation', lat.generate], ['Total (user wait)', lat.total],
-                ['LLM judge (parallel)', lat.judge]];
+                ['LLM judge (background)', lat.judge]];
   for (const [name, value] of rows) if (value != null) kv.append(el('span', {text: name}), el('span', {text: ms(value)}));
   const stack = $('lat-stack'); stack.replaceChildren(); $('lat-legend').replaceChildren();
   const sum = STAGES.reduce((a, [key]) => a + (lat[key] || 0), 0);
@@ -452,15 +490,21 @@ function kpi(label, value, sub) {
 }
 const shortModel = m => (m || '').split('/').pop();
 async function loadDashboard() {
-  const res = await fetch(`${URLS.metrics}?scope=${$('dash-scope').value}`);
-  const d = await res.json();
+  let d;
+  try {
+    const res = await fetch(`${URLS.metrics}?scope=${$('dash-scope').value}&k=${$('dash-k').value}`);
+    if (!res.ok) throw new Error(`server returned ${res.status}`);
+    d = await res.json();
+  } catch (e) { $('dash-updated').textContent = `Could not load metrics: ${e.message}`; return; }
   $('dash-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
   $('corpus-size').textContent = d.corpus.documents ? `${num(d.corpus.documents)} Wikipedia passages, with ground-truth labels` : 'Not indexed yet';
   const lat = d.queries.latency, gold = d.queries.quality.gold, judged = d.queries.quality.llm_judge;
   // Headline eval = the newest run of the pipeline as currently configured.
   const latestEval = d.evals.find(e => e.mode === 'hybrid_rerank' && e.candidates === d.config.candidates
                                       && e.embedding_model === d.config.embedding_model) || d.evals[0];
-  const k = d.config.top_k;
+  const k = d.queries.quality_k;
+  $('dash-k').replaceChildren(...(d.queries.available_k.length ? d.queries.available_k : [k]).map(v => el('option', {value: v, text: v})));
+  $('dash-k').value = k;
   const kp = $('kpis'); kp.replaceChildren(
     kpi('Corpus', num(d.corpus.documents), `${num(d.corpus.chunks)} chunks · ${d.corpus.dataset}`),
     kpi('Retrieval latency p50 / p95', lat.retrieval ? `${ms(lat.retrieval.p50)} / ${ms(lat.retrieval.p95)}` : '–', `${d.queries.count} live queries`),
@@ -523,6 +567,7 @@ async function loadDashboard() {
 }
 $('refresh').addEventListener('click', loadDashboard);
 $('dash-scope').addEventListener('change', loadDashboard);
+$('dash-k').addEventListener('change', loadDashboard);
 if (location.hash === '#dashboard') showTab('dashboard');
 fetch(URLS.metrics).then(r => r.json()).then(d => {
   if (d.corpus.documents) $('corpus-size').textContent = `${num(d.corpus.documents)} Wikipedia passages, with ground-truth labels`;

@@ -1,4 +1,12 @@
+from django.conf import settings
+from django.core.files.storage import FileSystemStorage
 from django.db import models
+
+
+def private_upload_storage():
+    """Uploads belong to one visitor, so they live outside MEDIA_ROOT, which is
+    served to everyone when DEBUG is on. No view hands these files out."""
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
 
 
 class IngestionRun(models.Model):
@@ -35,7 +43,7 @@ class UploadedDocument(models.Model):
 
     owner = models.CharField(max_length=64, db_index=True)
     title = models.CharField(max_length=255)
-    file = models.FileField(upload_to='rag_uploads/')
+    file = models.FileField(upload_to='rag_uploads/', storage=private_upload_storage)
     status = models.CharField(max_length=16, choices=STATUS, default='PROCESSING')
     pages = models.PositiveIntegerField(default=0)
     chunks = models.PositiveIntegerField(default=0)

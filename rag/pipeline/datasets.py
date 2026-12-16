@@ -96,8 +96,6 @@ def build_squad_corpus(dataset_dir):
                         })
     _write_jsonl(target / PASSAGES_FILE, passages.values())
     _write_jsonl(target / QUESTIONS_FILE, questions)
-    load_questions.cache_clear()
-    question_index.cache_clear()
     return {'passages': len(passages), 'questions': len(questions), 'path': str(target)}
 
 
@@ -132,13 +130,27 @@ def count_passages(dataset_dir):
         return sum(1 for _ in file)
 
 
-@lru_cache(maxsize=2)
-def load_questions(dataset_dir):
+def _questions_version(dataset_dir):
+    """Cache key for the questions file. The dataset is usually built by a
+    management command while web workers run, so each process must notice a new
+    or replaced file instead of keeping what it read first."""
     path = squad_dir(dataset_dir) / QUESTIONS_FILE
-    if not path.exists():
-        return ()
-    with open(path, encoding='utf-8') as file:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return str(path), stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=2)
+def _load_questions(version):
+    with open(version[0], encoding='utf-8') as file:
         return tuple(json.loads(line) for line in file)
+
+
+def load_questions(dataset_dir):
+    version = _questions_version(dataset_dir)
+    return _load_questions(version) if version else ()
 
 
 def normalize_question(text):
@@ -146,11 +158,9 @@ def normalize_question(text):
 
 
 @lru_cache(maxsize=2)
-def question_index(dataset_dir):
-    """Map a normalized question to its labels, so live chat can score any
-    SQuAD dev question it recognises against ground truth."""
+def _question_index(version):
     index = {}
-    for row in load_questions(dataset_dir):
+    for row in _load_questions(version):
         entry = index.setdefault(normalize_question(row['question']), {
             'question': row['question'], 'context_ids': set(), 'answers': [],
         })
@@ -159,8 +169,15 @@ def question_index(dataset_dir):
     return index
 
 
+def question_index(dataset_dir):
+    """Map a normalized question to its labels, so live chat can score any
+    SQuAD dev question it recognises against ground truth."""
+    version = _questions_version(dataset_dir)
+    return _question_index(version) if version else {}
+
+
 def lookup_gold(dataset_dir, question):
-    return question_index(str(dataset_dir)).get(normalize_question(question))
+    return question_index(dataset_dir).get(normalize_question(question))
 
 
 def sample_questions(dataset_dir, n, seed=13, allowed_context_ids=None):

@@ -21,4 +21,5 @@ fi
 export QDRANT__SERVICE__HOST=127.0.0.1 QDRANT__SERVICE__HTTP_PORT=6333 QDRANT__SERVICE__GRPC_PORT=6334
 export QDRANT__STORAGE__STORAGE_PATH="$DIR/storage" QDRANT__STORAGE__SNAPSHOTS_PATH="$DIR/snapshots"
 export QDRANT__TELEMETRY_DISABLED=true
-exec "$DIR/qdrant"
+cd "$DIR"  # Qdrant drops marker files in its working directory
+exec ./qdrant

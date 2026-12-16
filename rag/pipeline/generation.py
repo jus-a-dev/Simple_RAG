@@ -91,12 +91,15 @@ class TokenBudget:
         return sum(tokens for _, tokens in self.used)
 
     def wait(self, estimate):
-        """Block until ``estimate`` tokens fit in the window; return seconds waited."""
+        """Block until ``estimate`` tokens fit in the window; return seconds waited.
+        An estimate above the whole limit can never fit, so it goes out as soon as
+        the window is empty."""
         waited = 0.0
         while True:
             with self.lock:
                 now = time.monotonic()
-                if not self.used or self._in_window(now) + estimate <= self.limit:
+                used = self._in_window(now)  # also drops expired entries from self.used
+                if not self.used or used + estimate <= self.limit:
                     return waited
                 pause = self.window - (now - self.used[0][0]) + 0.05
             time.sleep(pause)

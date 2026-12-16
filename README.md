@@ -27,7 +27,7 @@ Qdrant Cloud free tier), and answers come from Groq's free API.
  question ─► embed ─► hybrid search (dense + BM25, RRF fusion, top 20)
                      ─► cross-encoder rerank (ms-marco-MiniLM-L-6, local) ─► top k
                      ─► Groq LLM (openai/gpt-oss-20b) with numbered, cited context
-                     ─► metrics: SQuAD ground truth, or LLM judge (qwen3, run in parallel)
+                     ─► metrics: SQuAD ground truth, or LLM judge (qwen3, in the background)
                      ─► QueryLog ─► Dashboard
 ```
 
@@ -60,14 +60,14 @@ Qdrant server 1.20 on a laptop CPU (Ryzen 7 5800U, power-save governor). Reprodu
 
 | Pipeline | Recall@1 | Recall@5 | Recall@10 | MRR | Context precision | nDCG@5 | Retrieval p50 / p95 |
 |---|---|---|---|---|---|---|---|
-| Before: bge-small, dense | 57.8% | 79.6% | 85.4% | 0.668 | 0.684 | 0.711 | 10 / 12 ms |
-| arctic-embed-m, dense | 72.2% | 89.2% | 92.0% | 0.789 | 0.811 | 0.830 | 27 / 33 ms |
-| + BM25 hybrid (RRF) | 77.0% | 93.2% | 95.6% | 0.839 | 0.859 | 0.877 | 27 / 32 ms |
-| **+ rerank top 20 (default)** | **84.4%** | **95.4%** | **96.8%** | **0.890** | **0.912** | **0.920** | 371 / 423 ms |
-| + rerank top 10 | 84.4% | 94.6% | 95.6% | 0.889 | 0.911 | 0.918 | 267 / 352 ms |
+| Before: bge-small, dense | 57.8% | 79.6% | 85.4% | 0.668 | 0.668 | 0.700 | 10 / 12 ms |
+| arctic-embed-m, dense | 72.2% | 89.2% | 92.0% | 0.789 | 0.789 | 0.815 | 27 / 33 ms |
+| + BM25 hybrid (RRF) | 77.0% | 93.2% | 95.6% | 0.839 | 0.839 | 0.863 | 27 / 32 ms |
+| **+ rerank top 20 (default)** | **84.4%** | **95.4%** | **96.8%** | **0.890** | **0.890** | **0.906** | 371 / 423 ms |
+| + rerank top 10 | 84.4% | 94.6% | 95.6% | 0.889 | 0.889 | 0.904 | 267 / 352 ms |
 
-Precision@5 is 16.3% for the baseline and 19.6% for the default pipeline, out of a possible 20% (one gold
-passage per question). The cross-encoder costs about 330 ms on this CPU; `RAG_CANDIDATES=10` saves 40% of
+Precision@5 is 16.3% for the baseline and 19.6% for the default pipeline, where 20% means one
+relevant chunk in five (each question has one gold passage). The cross-encoder costs about 330 ms on this CPU; `RAG_CANDIDATES=10` saves 40% of
 it for 0.8 points of recall@5.
 
 **Answers** (Groq `openai/gpt-oss-20b`, default pipeline, first 38 questions; the run stopped at the
@@ -84,15 +84,18 @@ embedded Qdrant. Copying finished vectors to a server takes about 10 s per colle
 * **Ground truth (SQuAD).** A SQuAD dev question is relevant to exactly one paragraph. For the top-k
   chunks: precision@k = relevant chunks / k, recall@k = gold paragraphs found / gold paragraphs,
   MRR = 1 / rank of the first relevant chunk, context precision = average precision@k (the RAGAS
-  definition), nDCG@k with binary gain. With one gold paragraph, precision@k is at most 1/k
-  (20% at k = 5), so read recall@k and MRR first. Answers are scored with the official SQuAD
+  definition), nDCG@k with binary gain. Results are chunks but labels are paragraphs: when a long gold
+  paragraph is split and several of its chunks are retrieved, recall, context precision and nDCG credit it
+  once, at its first rank, while precision@k counts every gold chunk. With one gold paragraph, context
+  precision therefore equals MRR, and precision@k is about 1/k at best (20% at k = 5), so read recall@k
+  and MRR first. Answers are scored with the official SQuAD
   normalisation: exact match, token F1, and "contains gold answer" (fairer to a full-sentence answer).
 * **Live chat.** If the question matches a SQuAD dev question (try **Try a labelled SQuAD question**), it
   is scored against ground truth. Anything else, including every question about uploads, is scored by
   an LLM judge that labels the top 10 candidates in one Groq call: precision@k from its labels, and
   *pooled* recall@k = relevant in top k / relevant among the 10 judged (TREC-style pooling; true recall
-  would need every chunk labelled). The judge runs in parallel with generation and is excluded from
-  "total" latency.
+  would need every chunk labelled). The judge runs in the background: the answer is returned as soon as it
+  is generated ("total" latency) and the scores appear when the judge finishes.
 * **Latency.** Wall-clock per stage, stored per query in `QueryLog`; the dashboard shows p50/p95 over the
   last 500 queries. Models are warmed up in the background when the page first loads, so the first
   question does not pay the ONNX cold start.

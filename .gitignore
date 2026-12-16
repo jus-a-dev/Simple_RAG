@@ -7,6 +7,7 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 media/
+private_media/
 staticfiles/
 vector_stores/
 
@@ -30,9 +31,6 @@ v/
 # IDEs
 .vscode/
 .idea/
-
-# Docker
-.dockerignore
 
 # Kubernetes
 k8s/secrets.yaml

@@ -7,12 +7,12 @@ the official SQuAD normalisation (extended to Unicode punctuation).
 
 | Run | Mode | Candidates | Embedding | Corpus | Qs | P@k | R@1 | R@k | R@10 | MRR | nDCG@k | Retrieval p50 / p95 | Answers (n): EM / F1 / contains | Generate p50 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 8 | dense | – | BAAI/bge-small-en-v1.5 | 20,958 | 500 | 16.3% | 57.8% | 79.6% @5 | 85.4% | 0.668 | 0.711 | 10 ms / 12 ms | – | – |
-| 9 | dense | – | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 18.4% | 72.2% | 89.2% @5 | 92.0% | 0.789 | 0.830 | 27 ms / 33 ms | – | – |
-| 10 | hybrid | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.2% | 77.0% | 93.2% @5 | 95.6% | 0.839 | 0.877 | 27 ms / 32 ms | – | – |
-| 11 | hybrid_rerank | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.6% | 84.4% | 95.4% @5 | 96.8% | 0.890 | 0.920 | 371 ms / 423 ms | – | – |
-| 13 | hybrid_rerank | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.6% | 84.4% | 95.4% @5 | 96.8% | 0.890 | 0.920 | 435 ms / 503 ms | (38) 28.9% / 53.1% / 78.9% | 566 ms |
-| 14 | hybrid_rerank | 10 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.4% | 84.4% | 94.6% @5 | 95.6% | 0.889 | 0.918 | 267 ms / 352 ms | – | – |
+| 8 | dense | – | BAAI/bge-small-en-v1.5 | 20,958 | 500 | 16.3% | 57.8% | 79.6% @5 | 85.4% | 0.668 | 0.700 | 10 ms / 12 ms | – | – |
+| 9 | dense | – | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 18.4% | 72.2% | 89.2% @5 | 92.0% | 0.789 | 0.815 | 27 ms / 33 ms | – | – |
+| 10 | hybrid | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.2% | 77.0% | 93.2% @5 | 95.6% | 0.839 | 0.863 | 27 ms / 32 ms | – | – |
+| 11 | hybrid_rerank | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.6% | 84.4% | 95.4% @5 | 96.8% | 0.890 | 0.906 | 371 ms / 423 ms | – | – |
+| 13 | hybrid_rerank | 20 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.6% | 84.4% | 95.4% @5 | 96.8% | 0.890 | 0.906 | 435 ms / 503 ms | (38) 28.9% / 53.1% / 78.9% | 566 ms |
+| 14 | hybrid_rerank | 10 | snowflake/snowflake-arctic-embed-m | 20,958 | 500 | 19.4% | 84.4% | 94.6% @5 | 95.6% | 0.889 | 0.904 | 267 ms / 352 ms | – | – |
 
 ## Ingestion
 

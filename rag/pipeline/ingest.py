@@ -4,6 +4,7 @@ Works in fixed-size batches so memory stays flat for any corpus size, records
 per-stage timings in an IngestionRun, and uses deterministic point ids so a
 re-run (or a resumed run) upserts instead of duplicating.
 """
+import logging
 from pathlib import Path
 from time import perf_counter
 
@@ -16,6 +17,9 @@ from .chunking import chunk_document, make_splitter
 from .config import get_settings
 from .datasets import iter_passages
 from .timing import StageTimer
+
+
+logger = logging.getLogger(__name__)
 
 
 class IngestionError(RuntimeError):
@@ -115,6 +119,9 @@ def ingest_upload(document, config=None):
         source='upload', collection=collection, embedding_model=config.embedding_model,
         config={'document': document.pk, 'chunk_size': config.chunk_size, 'chunk_overlap': config.chunk_overlap},
     )
+    # Linked before indexing starts, so deletion always knows which collection to clean.
+    document.ingestion = run
+    document.save(update_fields=['ingestion'])
     timer, started = StageTimer(), perf_counter()
     chunks = []
     try:
@@ -134,11 +141,15 @@ def ingest_upload(document, config=None):
             _flush(collection, chunks[start:start + 128], config, timer, 32)
     except Exception as exc:
         _finish(run, timer, started, 1, len(chunks), 'FAILED', f'{type(exc).__name__}: {exc}')
+        # Batches upserted before the failure would otherwise stay searchable.
+        try:
+            store.delete_where(collection, store.build_filter(owner=document.owner, doc_ids=[document.doc_id]))
+        except Exception:
+            logger.exception('Could not remove the partial index of %s', document.doc_id)
         raise
     _finish(run, timer, started, 1, len(chunks))
     document.pages = len(pages)
     document.chunks = len(chunks)
-    document.ingestion = run
     document.status = 'READY'
-    document.save(update_fields=['pages', 'chunks', 'ingestion', 'status'])
+    document.save(update_fields=['pages', 'chunks', 'status'])
     return run

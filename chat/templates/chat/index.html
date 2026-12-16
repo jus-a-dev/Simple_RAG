@@ -495,7 +495,7 @@
             item.style.opacity = '0.5';
 
             try {
-                const response = await fetch(`/delete/${docId}/`, {
+                const response = await fetch(`{% url 'delete_document' 0 %}`.replace('/0/', `/${docId}/`), {
                     method: 'POST',
                     headers: { 'X-CSRFToken': '{{ csrf_token }}' }
                 });

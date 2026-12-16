@@ -45,6 +45,7 @@ spec:
                 secretKeyRef:
                   name: simple-rag-secrets
                   key: groq-api-key
+                  optional: true # without it the pod still starts; retrieval works, answers do not
           volumeMounts:
             - name: data-volume
               mountPath: /app/data

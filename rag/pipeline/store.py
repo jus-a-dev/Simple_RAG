@@ -59,6 +59,15 @@ def collection_exists(name, client=None):
     return (client or get_client()).collection_exists(name)
 
 
+def _check_dimension(client, name, dimension):
+    existing = client.get_collection(name).config.params.vectors[DENSE].size
+    if existing != dimension:
+        raise ValueError(
+            f'Collection {name} stores {existing}-d vectors but the model produces {dimension}-d. '
+            'Re-run ingestion with --recreate.'
+        )
+
+
 def ensure_collection(name, dimension, recreate=False, client=None, payload_indexes=None):
     client = client or get_client()
     if payload_indexes is None:
@@ -66,18 +75,20 @@ def ensure_collection(name, dimension, recreate=False, client=None, payload_inde
     if recreate and client.collection_exists(name):
         client.delete_collection(name)
     if client.collection_exists(name):
-        existing = client.get_collection(name).config.params.vectors[DENSE].size
-        if existing != dimension:
-            raise ValueError(
-                f'Collection {name} stores {existing}-d vectors but the model produces {dimension}-d. '
-                'Re-run ingestion with --recreate.'
-            )
+        _check_dimension(client, name, dimension)
         return False
-    client.create_collection(
-        collection_name=name,
-        vectors_config={DENSE: models.VectorParams(size=dimension, distance=models.Distance.COSINE)},
-        sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
-    )
+    try:
+        client.create_collection(
+            collection_name=name,
+            vectors_config={DENSE: models.VectorParams(size=dimension, distance=models.Distance.COSINE)},
+            sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
+        )
+    except Exception:
+        # Two first uploads can race here; whoever loses uses the winner's collection.
+        if not client.collection_exists(name):
+            raise
+        _check_dimension(client, name, dimension)
+        return False
     if payload_indexes:
         for field in KEYWORD_FIELDS:
             client.create_payload_index(name, field, models.PayloadSchemaType.KEYWORD)

@@ -6,7 +6,6 @@ import secrets
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_POST
@@ -18,7 +17,7 @@ from .pipeline.config import RETRIEVAL_MODES, get_settings
 from .pipeline.datasets import count_passages, load_questions
 from .pipeline.ingest import IngestionError, ingest_upload
 from .pipeline.metrics import latency_summary, mean
-from .pipeline.service import answer_question
+from .pipeline.service import answer_question, query_quality
 
 logger = logging.getLogger(__name__)
 
@@ -58,18 +57,23 @@ def workspace(request):
 
 
 def _json_body(request):
+    """The request's JSON object, or None if the body is anything else."""
     try:
-        return json.loads(request.body or b'{}')
+        data = json.loads(request.body or b'{}')
     except ValueError:
         return None
+    return data if isinstance(data, dict) else None
 
 
 @require_POST
 def api_ask(request):
     data = _json_body(request)
     if data is None:
-        return JsonResponse({'error': 'Invalid JSON body.'}, status=400)
-    question = (data.get('question') or '').strip()
+        return JsonResponse({'error': 'The request body must be a JSON object.'}, status=400)
+    question = data.get('question')
+    if not isinstance(question, str):
+        return JsonResponse({'error': 'question must be a string.'}, status=400)
+    question = question.replace('\x00', '').strip()  # PostgreSQL text cannot hold NUL
     scope = data.get('scope', 'corpus')
     mode = data.get('mode', 'hybrid_rerank')
     if not question or len(question) > 2000:
@@ -78,24 +82,34 @@ def api_ask(request):
         return JsonResponse({'error': 'Invalid scope or retrieval mode.'}, status=400)
     try:
         k = int(data.get('k') or get_settings().top_k)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return JsonResponse({'error': 'k must be a number.'}, status=400)
     if not 1 <= k <= 20:
         return JsonResponse({'error': 'k must be between 1 and 20.'}, status=400)
     owner = _owner(request)
     doc_id = None
     if scope == 'uploads' and data.get('document'):
-        document = get_object_or_404(UploadedDocument, pk=data['document'], owner=owner, status='READY')
+        try:
+            document_id = int(data['document'])
+        except (TypeError, ValueError, OverflowError):
+            return JsonResponse({'error': 'document must be a document id.'}, status=400)
+        document = get_object_or_404(UploadedDocument, pk=document_id, owner=owner, status='READY')
         doc_id = document.doc_id
     try:
         result = answer_question(
             question, scope=scope, owner=owner, doc_id=doc_id, mode=mode, k=k,
             use_judge=bool(data.get('judge', True)),
         )
-    except Exception as exc:
+    except Exception:
         logger.exception('RAG question failed')
-        return JsonResponse({'error': f'Pipeline error ({type(exc).__name__}): {exc}'}, status=500)
+        return JsonResponse({'error': 'The pipeline failed on this question; see server logs.'}, status=500)
     return JsonResponse(result)
+
+
+@require_GET
+def api_query_quality(request, pk):
+    """Judge scores arrive after the answer; the page polls this until they do."""
+    return JsonResponse(query_quality(get_object_or_404(QueryLog, pk=pk, owner=_owner(request))))
 
 
 @require_POST
@@ -138,11 +152,12 @@ def api_upload(request):
 def api_delete_upload(request, pk):
     owner = _owner(request)
     document = get_object_or_404(UploadedDocument, pk=pk, owner=owner)
-    store.delete_where(get_settings().upload_collection,
-                       store.build_filter(owner=owner, doc_ids=[document.doc_id]))
-    with transaction.atomic():
-        document.file.delete(save=False)
-        document.delete()
+    # Clean the collection it was indexed into: RAG_EMBEDDING_MODEL may have changed since.
+    collection = document.ingestion.collection if document.ingestion else get_settings().upload_collection
+    store.delete_where(collection, store.build_filter(owner=owner, doc_ids=[document.doc_id]))
+    file = document.file
+    document.delete()
+    file.delete(save=False)
     return JsonResponse({'success': True})
 
 
@@ -155,11 +170,16 @@ def api_sample_question(request):
     return JsonResponse({'question': row['question'], 'title': row['title']})
 
 
-def _query_stats(logs):
-    latency = {stage: latency_summary([getattr(log, f'{stage}_ms') for log in logs]) for stage in STAGES}
+def _latency_stats(logs):
+    return {stage: latency_summary([getattr(log, f'{stage}_ms') for log in logs]) for stage in STAGES}
+
+
+def _quality_stats(logs, k):
+    """Average quality of queries that used this k: precision@5 and precision@10
+    are different metrics, so they are never averaged together."""
     quality = {}
     for source in ('gold', 'llm_judge'):
-        rows = [log for log in logs if log.metric_source == source]
+        rows = [log for log in logs if log.metric_source == source and log.top_k == k]
         quality[source] = {
             'n': len(rows),
             'precision_at_k': mean(r.precision_at_k for r in rows),
@@ -170,18 +190,32 @@ def _query_stats(logs):
             'answer_f1': mean(r.answer_f1 for r in rows),
             'answer_exact_match': mean(r.answer_exact_match for r in rows),
         }
-    return latency, quality
+    return quality
+
+
+def _quality_k(requested, available, default):
+    """The k to report: the requested one, else the configured one, else the
+    smallest k that has scored queries."""
+    if requested.isdecimal() and int(requested) in available:
+        return int(requested)
+    return default if default in available or not available else available[0]
 
 
 @require_GET
 def api_metrics(request):
     config = get_settings()
     scope = request.GET.get('scope', 'all')
-    logs = QueryLog.objects.all()
-    if scope in ('corpus', 'uploads'):
-        logs = logs.filter(scope=scope)
-    logs = list(logs[:500])
-    latency, quality = _query_stats(logs)
+    # Aggregates cover everyone's queries, but question text and per-query rows
+    # only ever go back to the visitor who asked. "uploads" means *my* documents.
+    owner = _owner(request)
+    queries = QueryLog.objects.all()
+    if scope == 'corpus':
+        queries = queries.filter(scope='corpus')
+    elif scope == 'uploads':
+        queries = queries.filter(scope='uploads', owner=owner)
+    logs = list(queries[:500])
+    available_k = sorted({log.top_k for log in logs if log.metric_source})
+    quality_k = _quality_k(request.GET.get('k', ''), available_k, config.top_k)
     squad_run = IngestionRun.objects.filter(
         source='squad', status='COMPLETED', collection=config.collection,
     ).first()
@@ -215,8 +249,10 @@ def api_metrics(request):
         },
         'queries': {
             'count': len(logs),
-            'latency': latency,
-            'quality': quality,
+            'latency': _latency_stats(logs),
+            'quality': _quality_stats(logs, quality_k),
+            'quality_k': quality_k,
+            'available_k': available_k,
             'recent': [
                 {
                     'id': log.id, 'at': log.created_at.isoformat(), 'scope': log.scope, 'mode': log.mode,
@@ -227,7 +263,7 @@ def api_metrics(request):
                     'recall_at_k': log.recall_at_k, 'mrr': log.mrr, 'answer_f1': log.answer_f1,
                     'error': bool(log.error),
                 }
-                for log in logs[:100]
+                for log in queries.filter(owner=owner)[:100]
             ],
         },
         'evals': [

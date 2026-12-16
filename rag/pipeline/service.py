@@ -3,25 +3,86 @@ retrieval quality, persisted to QueryLog for the dashboard.
 
 Quality metrics come from SQuAD ground truth when the question is a labelled
 SQuAD dev question, otherwise (optionally) from the LLM relevance judge. The
-judge runs in parallel with generation and its time is reported separately,
-so ``total_ms`` is the latency a user actually waits for an answer.
+judge runs in the background and never delays the answer: if it is still
+working when the answer is ready, the result says ``quality_pending`` and the
+scores are written to the QueryLog when they arrive. ``total_ms`` is therefore
+the latency a user actually waits for an answer.
 """
+import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
+
+from django.db import connection
 
 from rag.models import QueryLog
 
 from . import store
 from .config import get_settings
 from .datasets import lookup_gold
-from .generation import GenerationError, generate_answer
+from .generation import GenerationError, generate_answer, redact
 from .judge import judge_relevance
 from .metrics import answer_metrics, gold_relevance, gold_retrieval_metrics, retrieval_metrics
 from .retrieval import retrieve
 from .timing import StageTimer
 
+logger = logging.getLogger(__name__)
+
 JUDGE_POOL = 10
-_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix='rag-judge')
+_JUDGE_THREAD = 'rag-judge'
+_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix=_JUDGE_THREAD)
+
+
+def _metric_fields(metrics):
+    """Metric names as computed -> QueryLog columns."""
+    return {
+        'precision_at_k': metrics.get('precision_at_k'), 'recall_at_k': metrics.get('recall_at_k'),
+        'mrr': metrics.get('mrr'), 'context_precision': metrics.get('context_precision'),
+        'ndcg_at_k': metrics.get('ndcg_at_k'), 'answer_f1': metrics.get('f1'),
+        'answer_exact_match': metrics.get('exact_match'),
+    }
+
+
+def _save_judgement(log_id, future, judge_timer, k):
+    """Write a finished judgement to its QueryLog. ``judge_ms`` is always set,
+    even on failure: that is what marks the scoring as finished."""
+    try:
+        log = QueryLog.objects.get(pk=log_id)
+        log.judge_ms = judge_timer.get('judge') or 0
+        try:
+            judged = future.result()
+        except Exception as exc:  # judging is best effort; the answer still stands
+            log.error = log.error or redact(exc)[:2000]
+        else:
+            log.metric_source = 'llm_judge'
+            for field, value in _metric_fields(retrieval_metrics(judged[:len(log.retrieved)], sum(judged), k)).items():
+                setattr(log, field, value)
+            log.retrieved = [{**row, 'relevant': relevant} for row, relevant in zip(log.retrieved, judged)]
+        log.save()
+    except Exception:
+        logger.exception('Could not store the judgement for query %s', log_id)
+    finally:
+        # Pool threads outlive requests; do not leave their DB connection open.
+        if threading.current_thread().name.startswith(_JUDGE_THREAD):
+            connection.close()
+
+
+def query_quality(log):
+    """Scores of a stored query, in the shape ``answer_question`` returns them."""
+    relevance = [row.get('relevant') for row in log.retrieved]
+    scored = bool(log.metric_source)
+    return {
+        'quality_pending': not scored and log.judge_ms is None,
+        'metric_source': log.metric_source or None,
+        'judge_ms': log.judge_ms,
+        'metrics': {
+            'precision_at_k': log.precision_at_k, 'recall_at_k': log.recall_at_k,
+            'hit_at_k': float(any(relevance)), 'mrr': log.mrr,
+            'context_precision': log.context_precision, 'ndcg_at_k': log.ndcg_at_k,
+        } if scored else {},
+        'relevance': relevance,
+        'error': log.error or None,
+    }
 
 
 def scope_target(scope, owner, doc_id=None, config=None):
@@ -74,14 +135,6 @@ def answer_question(question, *, scope='corpus', owner='', doc_id=None, mode='hy
         relevance = gold_relevance([c.doc_id for c in top], gold['context_ids'])
         if generation:
             metrics.update(answer_metrics(generation['answer'], gold['answers']))
-    elif judge_future is not None:
-        try:
-            judged = judge_future.result(timeout=90)
-            relevance = judged[:len(top)]
-            metrics = retrieval_metrics(relevance, sum(judged), k)
-            metric_source = 'llm_judge'
-        except Exception as exc:  # judging is best effort; the answer still stands
-            error = error or str(exc)
 
     stages = timer.rounded()
     log = QueryLog.objects.create(
@@ -89,18 +142,20 @@ def answer_question(question, *, scope='corpus', owner='', doc_id=None, mode='hy
         embedding_model=config.embedding_model, llm_model=generation['model'] if generation else '',
         embed_ms=stages.get('embed'), search_ms=stages.get('search'), rerank_ms=stages.get('rerank'),
         retrieval_ms=retrieval_ms, generate_ms=stages.get('generate'),
-        total_ms=total_ms if generation else None, judge_ms=judge_timer.get('judge'),
+        total_ms=total_ms if generation else None,
         prompt_tokens=generation['prompt_tokens'] if generation else None,
         completion_tokens=generation['completion_tokens'] if generation else None,
-        metric_source=metric_source,
-        precision_at_k=metrics.get('precision_at_k'), recall_at_k=metrics.get('recall_at_k'),
-        mrr=metrics.get('mrr'), context_precision=metrics.get('context_precision'),
-        ndcg_at_k=metrics.get('ndcg_at_k'), answer_f1=metrics.get('f1'),
-        answer_exact_match=metrics.get('exact_match'),
+        metric_source=metric_source, **_metric_fields(metrics),
         answer=generation['answer'] if generation else '',
-        retrieved=[{'doc_id': c.doc_id, 'score': c.score, 'rerank_score': c.rerank_score} for c in top],
+        retrieved=[
+            {'doc_id': c.doc_id, 'score': c.score, 'rerank_score': c.rerank_score, 'relevant': relevant}
+            for c, relevant in zip(top, relevance)
+        ],
         error=error[:2000],
     )
+    if judge_future is not None:
+        # Runs in the judge thread when it finishes, or right here if it already has.
+        judge_future.add_done_callback(lambda future: _save_judgement(log.pk, future, judge_timer, k))
     return {
         'id': log.pk,
         'answer': generation['answer'] if generation else None,
@@ -111,8 +166,9 @@ def answer_question(question, *, scope='corpus', owner='', doc_id=None, mode='hy
         } if generation else None,
         'latency_ms': {
             **stages, 'retrieval': round(retrieval_ms, 2),
-            'total': round(total_ms, 2), 'judge': judge_timer.rounded().get('judge'),
+            'total': round(total_ms, 2),
         },
+        'quality_pending': judge_future is not None,
         'metric_source': metric_source or None,
         'metrics': metrics,
         'gold_answers': gold['answers'] if gold else None,
