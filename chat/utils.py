@@ -1,15 +1,8 @@
-import os
 import google.generativeai as genai
 from django.conf import settings
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
-from langchain_community.vectorstores import FAISS
-from langchain_classic.chains import create_retrieval_chain
-from langchain_classic.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.prompts import ChatPromptTemplate
 import logging
+
+from .services import embedding_factory, pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -51,78 +44,29 @@ def list_gemini_models(api_key=None):
         ]
 
 def get_embeddings(gemini_key=None, openai_key=None):
-    """
-    Returns the appropriate embeddings object based on available keys.
-    Prefers OpenAI if key is provided, otherwise Gemini.
-    """
-    if openai_key:
-        return OpenAIEmbeddings(openai_api_key=openai_key)
-    
-    api_key = gemini_key or getattr(settings, 'GOOGLE_API_KEY', None)
-    return GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key)
+    """Compatibility wrapper for embedding selection."""
+    return embedding_factory.get_embeddings(gemini_key=gemini_key, openai_key=openai_key)
 
-def process_pdf(file_path, vector_store_path, gemini_key=None, openai_key=None):
-    """
-    Loads a PDF, splits it into chunks, creates embeddings, and saves to a FAISS vector store.
-    """
-    loader = PyPDFLoader(file_path)
-    documents = loader.load()
+def process_pdf(file_path, vector_store_path, gemini_key=None, openai_key=None, embeddings=None,
+                chunking=None, document_id=None):
+    """Compatibility wrapper for document ingestion."""
+    kwargs = {'gemini_key': gemini_key, 'openai_key': openai_key}
+    if embeddings is not None:
+        kwargs['embeddings'] = embeddings
+    if chunking is not None:
+        kwargs['chunking'] = chunking
+    if document_id is not None:
+        kwargs['document_id'] = document_id
+    return pipeline.process_pdf(file_path, vector_store_path, **kwargs)
 
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=200,
-        add_start_index=True
-    )
-    splits = text_splitter.split_documents(documents)
-
-    embeddings = get_embeddings(gemini_key=gemini_key, openai_key=openai_key)
-    vectorstore = FAISS.from_documents(documents=splits, embedding=embeddings)
-    vectorstore.save_local(vector_store_path)
-    
-    return vectorstore
-
-def get_answer(query, vector_store_path, model_name="models/gemini-1.5-flash", gemini_key=None, openai_key=None):
-    """
-    Loads the FAISS vector store and uses the selected model to answer the query.
-    """
-    embeddings = get_embeddings(gemini_key=gemini_key, openai_key=openai_key)
-    vectorstore = FAISS.load_local(vector_store_path, embeddings, allow_dangerous_deserialization=True)
-
-    if openai_key and model_name.startswith('gpt'):
-        llm = ChatOpenAI(model=model_name, temperature=0.3, openai_api_key=openai_key)
-    else:
-        api_key = gemini_key or getattr(settings, 'GOOGLE_API_KEY', None)
-        # Use fallback if model_name is for OpenAI but we only have Gemini
-        if model_name.startswith('gpt'):
-            model_name = "models/gemini-1.5-flash"
-        llm = ChatGoogleGenerativeAI(model=model_name, temperature=0.3, google_api_key=api_key)
-
-    system_prompt = (
-        "You are an assistant for question-answering tasks. "
-        "Use the following pieces of retrieved context to answer "
-        "the question. If you don't know the answer, say that you "
-        "don't know. Use three sentences maximum and keep the "
-        "answer concise."
-        "\n\n"
-        "{context}"
-    )
-
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", system_prompt),
-            ("human", "{input}"),
-        ]
-    )
-
-    question_answer_chain = create_stuff_documents_chain(llm, prompt)
-    rag_chain = create_retrieval_chain(vectorstore.as_retriever(), question_answer_chain)
-
-    try:
-        response = rag_chain.invoke({"input": query})
-        return response["answer"]
-    except Exception as e:
-        logger.error(f"Chain error: {str(e)}")
-        raise e
+def get_answer(query, vector_store_path, model_name="models/gemini-1.5-flash", gemini_key=None, openai_key=None, llm=None, embeddings=None):
+    """Compatibility wrapper for question answering."""
+    kwargs = {'model_name': model_name, 'gemini_key': gemini_key, 'openai_key': openai_key}
+    if llm is not None:
+        kwargs['llm'] = llm
+    if embeddings is not None:
+        kwargs['embeddings'] = embeddings
+    return pipeline.get_answer(query, vector_store_path, **kwargs)
 
 def validate_key(key_type, key):
     """
