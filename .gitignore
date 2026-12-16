@@ -36,3 +36,9 @@ v/
 
 # Kubernetes
 k8s/secrets.yaml
+
+# RAG runtime data
+/datasets/
+/qdrant/
+/models/
+/.qdrant-server/

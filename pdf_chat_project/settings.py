@@ -30,6 +30,7 @@ SECRET_KEY = env('SECRET_KEY', default='django-insecure-default-key')
 
 # Gemini API Key
 GOOGLE_API_KEY = env('GOOGLE_API_KEY', default=None)
+RAG_CREDENTIAL_ENCRYPTION_KEY = env('RAG_CREDENTIAL_ENCRYPTION_KEY', default=None)
 
 # Data directory for PVC mounting
 DATA_DIR = env('DATA_DIR', default=str(BASE_DIR))
@@ -46,11 +47,11 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
 
-# HTTPS settings
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
+# HTTPS settings (secure cookies default on, except for local DEBUG over http)
+SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=not DEBUG)
+CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=not DEBUG)
 SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=False) # Traefik usually handles this
-SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_SECONDS = 0 if DEBUG else 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -67,6 +68,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'chat',
+    'rag',
 ]
 
 MIDDLEWARE = [
@@ -152,3 +154,37 @@ MEDIA_ROOT = os.path.join(DATA_DIR, 'media')
 # https://docs.djangoproject.com/en/6.0/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+# Production RAG pipeline (rag app). Everything here runs on free tiers:
+# local open-source embedding/reranking models (ONNX via fastembed), Qdrant
+# (embedded locally, or a Qdrant server / Qdrant Cloud free tier via QDRANT_URL)
+# and Groq's free-tier LLM API.
+RAG = {
+    'EMBEDDING_MODEL': env('RAG_EMBEDDING_MODEL', default='snowflake/snowflake-arctic-embed-m'),
+    'SPARSE_MODEL': env('RAG_SPARSE_MODEL', default='Qdrant/bm25'),
+    'RERANKER_MODEL': env('RAG_RERANKER_MODEL', default='Xenova/ms-marco-MiniLM-L-6-v2'),
+    'QDRANT_URL': env('QDRANT_URL', default=''),
+    'QDRANT_API_KEY': env('QDRANT_API_KEY', default=''),
+    'QDRANT_PATH': env('QDRANT_PATH', default=os.path.join(DATA_DIR, 'qdrant')),
+    'COLLECTION_PREFIX': env('RAG_COLLECTION_PREFIX', default='rag'),
+    # Accept the documented upper-case name and the mixed-case name used in older .env files.
+    'GROQ_API_KEY': env('GROQ_API_KEY', default='') or os.environ.get('GROQ_API_Key', ''),
+    'GROQ_MODEL': env('GROQ_MODEL', default='openai/gpt-oss-20b'),
+    # A different model for the judge draws on a separate free-tier token budget.
+    'JUDGE_MODEL': env('RAG_JUDGE_MODEL', default='qwen/qwen3.8-27b'),
+    'REASONING_EFFORT': env('RAG_REASONING_EFFORT', default='low'),
+    # Tried in order when a model hits its free-tier limit (each model has its own daily quota).
+    'FALLBACK_MODELS': env.list('GROQ_FALLBACK_MODELS', default=['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']),
+    # Pace batch evaluation under the free tier's 8,000 tokens/minute per model.
+    'GROQ_TOKENS_PER_MINUTE': env.int('GROQ_TOKENS_PER_MINUTE', default=7000),
+    'TOP_K': env.int('RAG_TOP_K', default=5),
+    'CANDIDATES': env.int('RAG_CANDIDATES', default=20),
+    'CHUNK_SIZE': env.int('RAG_CHUNK_SIZE', default=1200),
+    'CHUNK_OVERLAP': env.int('RAG_CHUNK_OVERLAP', default=150),
+    'DATASET_DIR': env('RAG_DATASET_DIR', default=os.path.join(DATA_DIR, 'datasets')),
+    'MODEL_CACHE_DIR': env('RAG_MODEL_CACHE_DIR', default=os.path.join(DATA_DIR, 'models')),
+    'MAX_UPLOAD_MB': env.int('RAG_MAX_UPLOAD_MB', default=15),
+}
+DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024

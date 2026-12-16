@@ -1,0 +1,46 @@
+[
+  {
+    "run": 11,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "collection": "rag__snowflake_snowflake_arctic_embed_m",
+    "documents": 20958,
+    "chunks": 22663,
+    "total_ms": 1801791.384147,
+    "load_ms": 157.80502995949064,
+    "chunk_ms": 527.7308489803545,
+    "embed_ms": 1661006.4708920002,
+    "sparse_ms": 2716.8483340064995,
+    "upsert_ms": 137082.66858800378,
+    "chunks_per_second": 12.578037723678573,
+    "config": {
+      "limit": null,
+      "batch_size": 256,
+      "chunk_size": 1200,
+      "chunk_overlap": 150,
+      "sparse_model": "Qdrant/bm25",
+      "vector_store": "qdrant-embedded"
+    }
+  },
+  {
+    "run": 14,
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "collection": "rag__baai_bge_small_en_v1_5",
+    "documents": 20958,
+    "chunks": 22663,
+    "total_ms": 737584.646674999,
+    "load_ms": 173.88095787646307,
+    "chunk_ms": 540.2296009287966,
+    "embed_ms": 594576.026612991,
+    "sparse_ms": 2695.2564109942614,
+    "upsert_ms": 137176.23051400733,
+    "chunks_per_second": 30.725964948109837,
+    "config": {
+      "limit": null,
+      "batch_size": 256,
+      "chunk_size": 1200,
+      "chunk_overlap": 150,
+      "sparse_model": "Qdrant/bm25",
+      "vector_store": "qdrant-embedded"
+    }
+  }
+]
