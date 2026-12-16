@@ -228,9 +228,17 @@
                 </div>
                 {% endif %}
 
+                {% for message in messages %}
+                    <div class="alert alert-warning small" role="alert">{{ message }}</div>
+                {% endfor %}
+                {% include "chat/partials/provider_settings.html" %}
+                {% include "chat/partials/embedding_settings.html" %}
+                {% include "chat/partials/chunking_settings.html" %}
+
                 <div class="upload-section bg-white bg-opacity-10 p-3 rounded-3 mb-4">
                     <h5 class="mb-3 small text-uppercase ls-1"><i class="fas fa-cloud-upload-alt me-2"></i>Upload PDF</h5>
-                    <form action="{% url 'upload_pdf' %}" method="post" enctype="multipart/form-data">
+                    <form id="pdf-upload-form" action="{% url 'upload_pdf' %}" method="post" enctype="multipart/form-data"
+                          data-preview-url="{% url 'preview_chunks' %}">
                         {% csrf_token %}
                         <div class="mb-2">
                             <input type="text" name="title" class="form-control form-control-sm" placeholder="Document Title" required id="id_title">
@@ -238,11 +246,28 @@
                         <div class="mb-3">
                             <input type="file" name="file" class="form-control form-control-sm" required id="id_file" accept=".pdf">
                         </div>
+                        <label for="upload-embedding-selector" class="form-label small">Embedding configuration</label>
+                        <select id="upload-embedding-selector" name="embedding_config_id" class="form-select form-select-sm mb-2"
+                                data-legacy-enabled="{% if is_admin or has_gemini_key or has_openai_key %}true{% else %}false{% endif %}">
+                            <option value="">Legacy embeddings</option>
+                            {% for config in embedding_configs %}
+                                <option value="{{ config.id }}" {% if config.provider != 'local' and not config.encrypted_api_key %}disabled{% endif %}>{{ config.provider }} / {{ config.model_name }}</option>
+                            {% endfor %}
+                        </select>
+                        <label for="upload-chunking-selector" class="form-label small">Chunking configuration</label>
+                        <select id="upload-chunking-selector" name="chunking_config_id" class="form-select form-select-sm mb-2">
+                            <option value="">Default recursive (1000 / 200)</option>
+                            {% for config in chunking_configs %}
+                                <option value="{{ config.id }}">{{ config.strategy }} / size {{ config.chunk_size }} / overlap {{ config.chunk_overlap }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="button" class="btn btn-light w-100 btn-sm mb-2" id="preview-chunks-btn">Preview chunks</button>
+                        {% include "chat/partials/document_preview.html" %}
                         <button type="submit" class="btn btn-primary w-100 btn-sm" id="upload-btn" {% if not is_admin and not has_gemini_key and not has_openai_key %}disabled{% endif %}>
                             <i class="fas fa-cogs me-1"></i> Process Document
                         </button>
                         {% if not is_admin and not has_gemini_key and not has_openai_key %}
-                            <p class="text-center small text-warning mt-2 mb-0" style="font-size: 0.7rem;">Connect an API to unlock</p>
+                            <p class="text-center small text-warning mt-2 mb-0" style="font-size: 0.7rem;">Connect a legacy API key or select an embedding configuration.</p>
                         {% endif %}
                     </form>
                 </div>
@@ -257,6 +282,7 @@
                             </div>
                             <small class="text-light opacity-75 d-block mt-1"><i class="far fa-clock me-1"></i>{{ doc.uploaded_at|date:"M d, Y H:i" }}</small>
                             <div class="mt-1">
+                                {% if doc.uses_configured_embeddings %}<span class="badge bg-secondary">Configured embeddings</span>{% endif %}
                                 {% if doc.status == 'COMPLETED' %}
                                     <span class="badge bg-success bg-opacity-75 text-white border-0"><i class="fas fa-check-circle me-1"></i>Ready</span>
                                 {% elif doc.status == 'FAILED' %}
@@ -280,6 +306,22 @@
                 <div class="chat-header d-flex justify-content-between align-items-center">
                     <h4 class="m-0 text-secondary" id="current-doc-title">Select a document to begin</h4>
                     <div class="d-flex align-items-center">
+                        <label for="query-embedding-selector" class="me-2 mb-0 small text-muted">Embedding:</label>
+                        <select id="query-embedding-selector" class="form-select form-select-sm shadow-sm me-2">
+                            <option value="">Legacy embeddings</option>
+                            {% for config in embedding_configs %}
+                                <option value="{{ config.id }}" {% if config.provider != 'local' and not config.encrypted_api_key %}disabled{% endif %}>{{ config.provider }} / {{ config.model_name }}</option>
+                            {% endfor %}
+                        </select>
+                        <label for="llm-config-selector" class="me-2 mb-0 small text-muted">Saved LLM:</label>
+                        <select id="llm-config-selector" class="form-select form-select-sm shadow-sm me-2">
+                            <option value="">Legacy model</option>
+                            {% for config in llm_configs %}
+                                {% if config.is_active and config.encrypted_api_key %}
+                                    <option value="{{ config.id }}">{{ config.provider }} / {{ config.model_name }}</option>
+                                {% endif %}
+                            {% endfor %}
+                        </select>
                         <label for="model-selector" class="me-2 mb-0 small text-muted">Active Model:</label>
                         <select id="model-selector" class="form-select form-select-sm shadow-sm" style="min-width: 200px;">
                             {% for model in available_models %}
@@ -414,7 +456,7 @@
                         'Content-Type': 'application/x-www-form-urlencoded',
                         'X-CSRFToken': '{{ csrf_token }}'
                     },
-                    body: `query=${encodeURIComponent(query)}&doc_id=${selectedDocId}&model_name=${encodeURIComponent(modelName)}`
+                    body: `query=${encodeURIComponent(query)}&doc_id=${encodeURIComponent(selectedDocId)}&model_name=${encodeURIComponent(modelName)}&llm_config_id=${encodeURIComponent(document.getElementById('llm-config-selector').value)}&embedding_config_id=${encodeURIComponent(document.getElementById('query-embedding-selector').value)}`
                 });
                 
                 const data = await response.json();
@@ -453,7 +495,7 @@
             item.style.opacity = '0.5';
 
             try {
-                const response = await fetch(`/delete/${docId}/`, {
+                const response = await fetch(`{% url 'delete_document' 0 %}`.replace('/0/', `/${docId}/`), {
                     method: 'POST',
                     headers: { 'X-CSRFToken': '{{ csrf_token }}' }
                 });
@@ -480,5 +522,8 @@
             }
         }
     </script>
+    <script>{% include "chat/partials/providers.js" %}</script>
+    <script>{% include "chat/partials/embeddings.js" %}</script>
+    <script>{% include "chat/partials/chunking.js" %}</script>
 </body>
 </html>
