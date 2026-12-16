@@ -1,0 +1,391 @@
+[
+  {
+    "run": 8,
+    "created_at": "2026-12-16T13:59:16.937786+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "dense",
+    "top_k": 5,
+    "candidates": 20,
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "reranker_model": "",
+    "llm_model": "",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 0,
+    "metrics": {
+      "precision_at_k": 0.1632,
+      "recall_at_k": 0.796,
+      "hit_at_k": 0.796,
+      "mrr": 0.6675333333333333,
+      "context_precision": 0.6675333333333333,
+      "ndcg_at_k": 0.7000453281163466,
+      "recall_at_1": 0.578,
+      "recall_at_3": 0.75,
+      "recall_at_5": 0.796,
+      "recall_at_10": 0.854,
+      "exact_match": null,
+      "f1": null,
+      "answer_contains": null
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 6.670607469975948,
+        "p50": 6.187349000356335,
+        "p95": 7.915413798946247,
+        "p99": 9.188094550463571,
+        "max": 180.2557990013156
+      },
+      "search": {
+        "n": 500,
+        "mean": 4.156498266002018,
+        "p50": 3.9807275006751297,
+        "p95": 4.811867150419857,
+        "p99": 5.351453830571698,
+        "max": 29.15338300044823
+      },
+      "rerank": null,
+      "retrieval": {
+        "n": 500,
+        "mean": 10.89496696801507,
+        "p50": 10.312866999811376,
+        "p95": 12.278928700925462,
+        "p99": 13.879905989106186,
+        "max": 209.52340899930277
+      },
+      "generate": null,
+      "total": null
+    },
+    "note": ""
+  },
+  {
+    "run": 9,
+    "created_at": "2026-12-16T13:59:27.270712+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "dense",
+    "top_k": 5,
+    "candidates": 20,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "reranker_model": "",
+    "llm_model": "",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 0,
+    "metrics": {
+      "precision_at_k": 0.1836,
+      "recall_at_k": 0.892,
+      "hit_at_k": 0.892,
+      "mrr": 0.7893,
+      "context_precision": 0.7893,
+      "ndcg_at_k": 0.8150976170080877,
+      "recall_at_1": 0.722,
+      "recall_at_3": 0.854,
+      "recall_at_5": 0.892,
+      "recall_at_10": 0.92,
+      "exact_match": null,
+      "f1": null,
+      "answer_contains": null
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 22.720742343917664,
+        "p50": 20.891830999971717,
+        "p95": 25.592424949809356,
+        "p99": 27.977706489655244,
+        "max": 610.9471260006103
+      },
+      "search": {
+        "n": 500,
+        "mean": 6.062150976031262,
+        "p50": 5.838101500557968,
+        "p95": 6.604688599963993,
+        "p99": 10.60728432848918,
+        "max": 32.84822499881557
+      },
+      "rerank": null,
+      "retrieval": {
+        "n": 500,
+        "mean": 28.876690050001343,
+        "p50": 26.923634499326,
+        "p95": 32.62081270049748,
+        "p99": 36.45694276161521,
+        "max": 643.9167309999902
+      },
+      "generate": null,
+      "total": null
+    },
+    "note": ""
+  },
+  {
+    "run": 10,
+    "created_at": "2026-12-16T13:59:41.848135+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "hybrid",
+    "top_k": 5,
+    "candidates": 20,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "reranker_model": "",
+    "llm_model": "",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 0,
+    "metrics": {
+      "precision_at_k": 0.19160000000000002,
+      "recall_at_k": 0.932,
+      "hit_at_k": 0.932,
+      "mrr": 0.8389333333333333,
+      "context_precision": 0.8389333333333333,
+      "ndcg_at_k": 0.8625714732373553,
+      "recall_at_1": 0.77,
+      "recall_at_3": 0.9,
+      "recall_at_5": 0.932,
+      "recall_at_10": 0.956,
+      "exact_match": null,
+      "f1": null,
+      "answer_contains": null
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 21.82481809400997,
+        "p50": 21.032223500697,
+        "p95": 25.306490799266616,
+        "p99": 28.884634089190513,
+        "max": 116.0753759995714
+      },
+      "search": {
+        "n": 500,
+        "mean": 6.105604412008688,
+        "p50": 5.975148000288755,
+        "p95": 6.9077840998033935,
+        "p99": 8.256796269233746,
+        "max": 10.806635000335518
+      },
+      "rerank": null,
+      "retrieval": {
+        "n": 500,
+        "mean": 28.016208825953072,
+        "p50": 27.194416001293575,
+        "p95": 31.843794650103522,
+        "p99": 35.86113655972439,
+        "max": 124.49855900013063
+      },
+      "generate": null,
+      "total": null
+    },
+    "note": ""
+  },
+  {
+    "run": 11,
+    "created_at": "2026-12-16T13:59:55.990352+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "hybrid_rerank",
+    "top_k": 5,
+    "candidates": 20,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "reranker_model": "Xenova/ms-marco-MiniLM-L-6-v2",
+    "llm_model": "",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 0,
+    "metrics": {
+      "precision_at_k": 0.19560000000000002,
+      "recall_at_k": 0.954,
+      "hit_at_k": 0.954,
+      "mrr": 0.8897666666666667,
+      "context_precision": 0.8897666666666667,
+      "ndcg_at_k": 0.906027517513763,
+      "recall_at_1": 0.844,
+      "recall_at_3": 0.932,
+      "recall_at_5": 0.954,
+      "recall_at_10": 0.968,
+      "exact_match": null,
+      "f1": null,
+      "answer_contains": null
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 26.539834440009145,
+        "p50": 26.099663500644965,
+        "p95": 31.276747499850902,
+        "p99": 36.669521010153375,
+        "max": 59.92450099984126
+      },
+      "search": {
+        "n": 500,
+        "mean": 10.597991976046615,
+        "p50": 8.937657000387844,
+        "p95": 21.37026759864966,
+        "p99": 28.305295859045142,
+        "max": 30.330916999446345
+      },
+      "rerank": {
+        "n": 500,
+        "mean": 334.5585689400795,
+        "p50": 333.1042495010479,
+        "p95": 379.878996851221,
+        "p99": 415.5668341302953,
+        "max": 474.56597099881037
+      },
+      "retrieval": {
+        "n": 500,
+        "mean": 371.87069554800837,
+        "p50": 371.4331944993319,
+        "p95": 422.9757449507815,
+        "p99": 452.8633794702728,
+        "max": 502.7303330007271
+      },
+      "generate": null,
+      "total": null
+    },
+    "note": ""
+  },
+  {
+    "run": 13,
+    "created_at": "2026-12-16T14:14:03.384183+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "hybrid_rerank",
+    "top_k": 5,
+    "candidates": 20,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "reranker_model": "Xenova/ms-marco-MiniLM-L-6-v2",
+    "llm_model": "openai/gpt-oss-20b",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 38,
+    "metrics": {
+      "precision_at_k": 0.19560000000000002,
+      "recall_at_k": 0.954,
+      "hit_at_k": 0.954,
+      "mrr": 0.8897666666666667,
+      "context_precision": 0.8897666666666667,
+      "ndcg_at_k": 0.906027517513763,
+      "recall_at_1": 0.844,
+      "recall_at_3": 0.932,
+      "recall_at_5": 0.954,
+      "recall_at_10": 0.968,
+      "exact_match": 0.2894736842105263,
+      "f1": 0.5310874360157966,
+      "answer_contains": 0.7894736842105263
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 26.958602292048454,
+        "p50": 25.318174500171153,
+        "p95": 30.549478100510896,
+        "p99": 34.946994529163916,
+        "max": 733.4624820014142
+      },
+      "search": {
+        "n": 500,
+        "mean": 10.370236627979466,
+        "p50": 8.582627499890805,
+        "p95": 22.459483349757647,
+        "p99": 27.88275886990959,
+        "max": 38.67184600130713
+      },
+      "rerank": {
+        "n": 500,
+        "mean": 402.1575961240341,
+        "p50": 399.2373139999472,
+        "p95": 464.50018269988504,
+        "p99": 523.1675218798046,
+        "max": 544.8087920012767
+      },
+      "retrieval": {
+        "n": 500,
+        "mean": 439.6492478479995,
+        "p50": 434.6931484997185,
+        "p95": 503.44080674885845,
+        "p99": 556.9046394193173,
+        "max": 1293.9701649993367
+      },
+      "generate": {
+        "n": 38,
+        "mean": 569.5904163158526,
+        "p50": 566.0097674999633,
+        "p95": 918.7554831501983,
+        "p99": 1010.4111908102278,
+        "max": 1030.722520999916
+      },
+      "total": {
+        "n": 38,
+        "mean": 1043.5856828422689,
+        "p50": 1013.9021270006197,
+        "p95": 1468.6995666997063,
+        "p99": 1829.0782532105015,
+        "max": 2003.1822220007598
+      }
+    },
+    "note": "Generation stopped: Groq request failed (RateLimitError): Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-20b` in organization `org_[redacted]` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing', 'type': 'requests', 'code': 'rate_limit_exceeded'}}"
+  },
+  {
+    "run": 14,
+    "created_at": "2026-12-16T14:25:11.985613+00:00",
+    "dataset": "squad-v1.1-dev",
+    "mode": "hybrid_rerank",
+    "top_k": 5,
+    "candidates": 10,
+    "embedding_model": "snowflake/snowflake-arctic-embed-m",
+    "reranker_model": "Xenova/ms-marco-MiniLM-L-6-v2",
+    "llm_model": "",
+    "corpus_size": 20958,
+    "questions": 500,
+    "generated": 0,
+    "metrics": {
+      "precision_at_k": 0.19440000000000002,
+      "recall_at_k": 0.946,
+      "hit_at_k": 0.946,
+      "mrr": 0.8890333333333333,
+      "context_precision": 0.8890333333333333,
+      "ndcg_at_k": 0.9035939779561355,
+      "recall_at_1": 0.844,
+      "recall_at_3": 0.934,
+      "recall_at_5": 0.946,
+      "recall_at_10": 0.956,
+      "exact_match": null,
+      "f1": null,
+      "answer_contains": null
+    },
+    "latency_ms": {
+      "embed": {
+        "n": 500,
+        "mean": 29.74673425795845,
+        "p50": 27.01349099879735,
+        "p95": 39.349082098851795,
+        "p99": 60.81666923104413,
+        "max": 739.3574329998955
+      },
+      "search": {
+        "n": 500,
+        "mean": 11.397742780012777,
+        "p50": 9.251266500541533,
+        "p95": 24.057262199494293,
+        "p99": 29.72688530984669,
+        "max": 35.88310400118644
+      },
+      "rerank": {
+        "n": 500,
+        "mean": 234.30848100602816,
+        "p50": 229.6640694994494,
+        "p95": 299.15700315086724,
+        "p99": 343.21704173178654,
+        "max": 373.5709360007604
+      },
+      "retrieval": {
+        "n": 500,
+        "mean": 275.5953386539695,
+        "p50": 267.24006249969534,
+        "p95": 351.67989694991775,
+        "p99": 399.2634671309679,
+        "max": 1090.2001049998944
+      },
+      "generate": null,
+      "total": null
+    },
+    "note": ""
+  }
+]
