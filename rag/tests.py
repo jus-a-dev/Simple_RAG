@@ -2,11 +2,11 @@ import json
 import tempfile
 from unittest import mock
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from rag.pipeline import datasets, metrics
 from rag.pipeline.chunking import chunk_document, make_splitter
-
+from rag.pipeline.judge import parse_judgement
 from rag.pipeline.timing import StageTimer
 
 
@@ -59,6 +59,30 @@ class RetrievalMetricTests(TestCase):
         self.assertIsNone(metrics.latency_summary([None]))
 
 
+class AnswerMetricTests(TestCase):
+    def test_squad_normalisation_and_citations(self):
+        self.assertEqual(metrics.exact_match('The Denver Broncos [1]', ['Denver Broncos']), 1.0)
+        self.assertEqual(metrics.answer_contains('It was the Denver Broncos. [2]', ['Denver Broncos']), 1.0)
+        self.assertAlmostEqual(metrics.f1_score('Denver won', ['Denver Broncos']), 0.5)
+        self.assertEqual(metrics.f1_score('', ['x']), 0.0)
+        self.assertEqual(metrics.exact_match('Super\u202fBowl\u202f50【1】', ['Super Bowl 50']), 1.0)
+        self.assertEqual(metrics.exact_match('Miller\u2011Rabin. [1]', ['Miller-Rabin']), 1.0)
+        self.assertEqual(metrics.exact_match('**Paris**', ['Paris']), 1.0)
+        self.assertEqual(metrics.exact_match('Levi’s Stadium【1†L1-L3】', ["Levi's Stadium"]), 1.0)
+
+    def test_clean_answer_normalises_citations(self):
+        from rag.pipeline.generation import clean_answer
+        self.assertEqual(clean_answer(' Paris【1†L1-L3】【2】 '), 'Paris[1][2]')
+
+
+class JudgeParsingTests(TestCase):
+    def test_json_and_fallbacks(self):
+        self.assertEqual(parse_judgement('{"relevant": [1, 3]}', 3), [True, False, True])
+        self.assertEqual(parse_judgement('{"relevant": ["2", 9, "x"]}', 3), [False, True, False])
+        self.assertEqual(parse_judgement('passages 2 and 3', 3), [False, True, True])
+        self.assertEqual(parse_judgement('{"relevant": []}', 2), [False, False])
+
+
 class ChunkingTests(TestCase):
     def test_ids_are_deterministic_and_numbering_continues(self):
         splitter = make_splitter(50, 10)
@@ -70,6 +94,83 @@ class ChunkingTests(TestCase):
         self.assertEqual(later[0].chunk_index, len(first))
         self.assertTrue(first[0].embedding_text().startswith('T\n\n'))
         self.assertEqual(first[0].payload()['doc_id'], 'd1')
+
+
+class RedactionTests(TestCase):
+    def test_provider_identifiers_are_redacted(self):
+        from rag.pipeline.generation import redact
+        text = redact('limit for org_01abcDEF in org; key gsk_abcdefghijklmnop')
+        self.assertNotIn('org_01abcDEF', text)
+        self.assertNotIn('gsk_abcdefghijklmnop', text)
+
+
+class TokenBudgetTests(TestCase):
+    def test_waits_only_when_window_is_full(self):
+        from rag.pipeline.generation import TokenBudget
+        budget = TokenBudget(100, window=0.2)
+        self.assertEqual(budget.wait(60), 0.0)
+        budget.record(60)
+        self.assertEqual(budget.wait(30), 0.0)
+        budget.record(30)
+        self.assertGreater(budget.wait(30), 0.0)  # 120 > 100: must wait for the window to roll
+
+
+    def test_estimate_above_the_limit_goes_out_once_the_window_is_empty(self):
+        from rag.pipeline.generation import TokenBudget
+        budget = TokenBudget(100, window=0.1)
+        self.assertEqual(budget.wait(500), 0.0)
+        budget.record(50)
+        self.assertGreater(budget.wait(500), 0.0)
+
+
+def _rate_limit(message, retry_after):
+    import httpx
+    from groq import RateLimitError
+    response = httpx.Response(429, headers={'retry-after': str(retry_after)},
+                              request=httpx.Request('POST', 'https://api.groq.com'))
+    return RateLimitError(message, response=response, body=None)
+
+
+@override_settings(RAG={'GROQ_API_KEY': 'k', 'FALLBACK_MODELS': ['b', 'c']})
+class GroqFallbackTests(TestCase):
+    def setUp(self):
+        from rag.pipeline import generation
+        generation._exhausted_until.clear()
+        self.generation = generation
+        self.client = mock.Mock()
+        patcher = mock.patch.object(generation, 'groq_client', return_value=self.client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _models_called(self):
+        return [c.kwargs['model'] for c in self.client.chat.completions.create.call_args_list]
+
+    def test_daily_limit_falls_back_and_is_remembered(self):
+        from rag.pipeline.config import get_settings
+        self.client.chat.completions.create.side_effect = [_rate_limit('requests per day (RPD)', 900), 'ok', 'ok2']
+        config = get_settings()
+        self.assertEqual(self.generation.complete(['a', 'b', 'c'], config, messages=[]), ('ok', 'b'))
+        self.assertEqual(self.generation.complete(['a', 'b'], config, messages=[]), ('ok2', 'b'))
+        self.assertEqual(self._models_called(), ['a', 'b', 'b'])  # 'a' skipped on the second call
+
+    def test_short_per_minute_limit_is_retried_on_same_model(self):
+        from rag.pipeline.config import get_settings
+        self.client.chat.completions.create.side_effect = [_rate_limit('tokens per minute (TPM)', 0), 'ok']
+        self.assertEqual(self.generation.complete(['a', 'b'], get_settings(), messages=[]), ('ok', 'a'))
+        self.assertEqual(self._models_called(), ['a', 'a'])
+
+    def test_all_models_limited_raises(self):
+        from rag.pipeline.config import get_settings
+        self.client.chat.completions.create.side_effect = _rate_limit('requests per day (RPD)', 900)
+        with self.assertRaises(self.generation.GenerationError):
+            self.generation.complete(['a', 'b'], get_settings(), messages=[])
+
+    def test_pinned_model_does_not_fall_back(self):
+        from rag.pipeline.timing import StageTimer
+        self.client.chat.completions.create.side_effect = _rate_limit('requests per day (RPD)', 900)
+        with self.assertRaises(self.generation.GenerationError):
+            self.generation.generate_answer('q', [], timer=StageTimer(), model='a', fallback=False)
+        self.assertEqual(self._models_called(), ['a'])
 
 
 class TimerTests(TestCase):
