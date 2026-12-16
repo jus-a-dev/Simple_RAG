@@ -1,5 +1,6 @@
 import json
 import tempfile
+from unittest import mock
 
 from django.test import TestCase
 
@@ -129,6 +130,44 @@ class DatasetTests(TestCase):
                 self.assertEqual(datasets.load_questions(directory)[0]['question'], name)
                 self.assertIsNotNone(datasets.lookup_gold(directory, name))
             self.assertIsNone(datasets.lookup_gold(directory, 'Old?'))
+
+
+class StoreTests(TestCase):
+    def setUp(self):
+        from qdrant_client import QdrantClient
+        self.qdrant = QdrantClient(':memory:')
+        self.addCleanup(self.qdrant.close)
+
+    def _losing_client(self, winner_dimension):
+        """Reports the collection missing once, then another process creates it."""
+        from rag.pipeline import store
+        client = mock.Mock(wraps=self.qdrant)
+        answers = iter([False])
+
+        def exists(name):
+            if next(answers, True):
+                return self.qdrant.collection_exists(name)
+            store.ensure_collection(name, winner_dimension, client=self.qdrant, payload_indexes=False)
+            return False
+        client.collection_exists.side_effect = exists
+        return client
+
+    def test_losing_the_creation_race_uses_the_winners_collection(self):
+        from rag.pipeline import store
+        self.assertFalse(store.ensure_collection('c', 4, client=self._losing_client(4), payload_indexes=False))
+
+    def test_losing_the_race_to_another_dimension_still_fails(self):
+        from rag.pipeline import store
+        with self.assertRaisesMessage(ValueError, '8-d vectors'):
+            store.ensure_collection('c', 4, client=self._losing_client(8), payload_indexes=False)
+
+    def test_real_creation_errors_are_not_swallowed(self):
+        from rag.pipeline import store
+        client = mock.Mock()
+        client.collection_exists.return_value = False
+        client.create_collection.side_effect = RuntimeError('disk full')
+        with self.assertRaisesMessage(RuntimeError, 'disk full'):
+            store.ensure_collection('c', 4, client=client, payload_indexes=False)
 
 
 class PrivateUploadTests(TestCase):
