@@ -7,6 +7,7 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 media/
+private_media/
 staticfiles/
 vector_stores/
 
@@ -31,8 +32,14 @@ v/
 .vscode/
 .idea/
 
-# Docker
-.dockerignore
-
 # Kubernetes
 k8s/secrets.yaml
+
+# RAG runtime data
+/datasets/
+/qdrant/
+/models/
+/.qdrant-server/
+
+# Per-question evaluation rows (regenerate with rag_export_results)
+/docs/results/*.csv

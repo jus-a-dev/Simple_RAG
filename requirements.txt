@@ -1,7 +1,12 @@
 django
 langchain
+langchain-classic
 langchain-community
+langchain-core
 langchain-google-genai
+langchain-anthropic
+langchain-groq
+langchain-text-splitters
 pypdf
 faiss-cpu
 python-dotenv
@@ -12,3 +17,13 @@ google-generativeai
 google-genai
 langchain-openai
 openai
+cryptography
+sentence-transformers
+torch
+safetensors
+numpy
+transformers
+nltk
+qdrant-client>=1.12
+fastembed>=0.7
+groq
