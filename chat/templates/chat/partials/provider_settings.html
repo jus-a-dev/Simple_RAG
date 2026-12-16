@@ -1,0 +1,50 @@
+<div class="bg-white bg-opacity-10 p-3 rounded-3 mb-4">
+    <h5 class="mb-3 small text-uppercase">LLM settings</h5>
+    <p class="small">LLM settings control answers. Embeddings are configured separately.</p>
+    <label for="llm-config-editor" class="form-label small">Saved configuration</label>
+    <select id="llm-config-editor" class="form-select form-select-sm mb-2">
+        <option value="">New configuration</option>
+        {% for config in llm_configs %}
+            <option value="{{ config.id }}" data-provider="{{ config.provider }}"
+                    data-model="{{ config.model_name }}" data-temperature="{{ config.temperature|stringformat:'s' }}"
+                    data-max-tokens="{{ config.max_output_tokens }}" data-active="{{ config.is_active|yesno:'true,false' }}"
+                    data-clear-url="{% url 'clear_llm_credential' config.id %}">
+                {{ config.get_provider_display|default:config.provider }} / {{ config.model_name }}{% if not config.encrypted_api_key %} (key cleared){% endif %}
+            </option>
+        {% endfor %}
+    </select>
+    <form id="llm-settings-form" data-save-url="{% url 'save_llm_config' %}" data-test-url="{% url 'test_llm_config' %}">
+        {% csrf_token %}
+        <input type="hidden" name="config_id" id="llm-config-id">
+        <label for="llm-provider" class="form-label small">Provider</label>
+        <select id="llm-provider" name="provider" class="form-select form-select-sm mb-2">
+            {% for id, provider in llm_providers.items %}
+                <option value="{{ id }}">{{ provider.label }}</option>
+            {% endfor %}
+        </select>
+        <label for="llm-model" class="form-label small">Model</label>
+        <select id="llm-model" class="form-select form-select-sm mb-2"></select>
+        <input id="llm-custom-model" name="model_name" class="form-control form-control-sm mb-2"
+               placeholder="Model name" required>
+        <label for="llm-api-key" class="form-label small">API key</label>
+        <input id="llm-api-key" name="api_key" type="password" class="form-control form-control-sm mb-2"
+               placeholder="Leave blank to keep saved key" autocomplete="off">
+        <label for="llm-temperature" class="form-label small">Temperature</label>
+        <input id="llm-temperature" name="temperature" type="number" min="0" max="1" step="0.1"
+               value="0.3" class="form-control form-control-sm mb-2" required>
+        <label for="llm-max-tokens" class="form-label small">Maximum output tokens</label>
+        <input id="llm-max-tokens" name="max_output_tokens" type="number" min="1" value="1024"
+               class="form-control form-control-sm mb-2" required>
+        <div class="form-check mb-2">
+            <input id="llm-active" name="is_active" type="checkbox" class="form-check-input" checked>
+            <label for="llm-active" class="form-check-label small">Active</label>
+        </div>
+        <div class="d-flex flex-wrap gap-1">
+            <button type="button" id="llm-test" class="btn btn-light btn-sm">Test connection</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            <button type="button" id="llm-clear" class="btn btn-light btn-sm" disabled>Clear credentials</button>
+        </div>
+        <div id="llm-settings-message" class="small mt-2" role="status" aria-live="polite"></div>
+    </form>
+</div>
+{{ llm_providers|json_script:"llm-provider-registry" }}

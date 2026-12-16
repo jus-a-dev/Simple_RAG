@@ -1,0 +1,50 @@
+<div class="bg-white bg-opacity-10 p-3 rounded-3 mb-4">
+    <h5 class="mb-3 small text-uppercase">Chunking settings</h5>
+    <label for="chunking-config-editor" class="form-label small">Saved configuration</label>
+    <select id="chunking-config-editor" class="form-select form-select-sm mb-2">
+        <option value="">New configuration</option>
+        {% for config in chunking_configs %}
+            <option value="{{ config.id }}">{{ config.strategy }} / size {{ config.chunk_size }} / overlap {{ config.chunk_overlap }}</option>
+        {% endfor %}
+    </select>
+    <form id="chunking-settings-form" data-save-url="{% url 'save_chunking_config' %}">
+        {% csrf_token %}
+        <input type="hidden" name="config_id" id="chunking-config-id">
+        <label for="chunking-strategy" class="form-label small">Strategy</label>
+        <select id="chunking-strategy" name="strategy" class="form-select form-select-sm mb-2">
+            {% for id, label in chunking_strategies.items %}<option value="{{ id }}">{{ label }}</option>{% endfor %}
+        </select>
+        <div id="chunk-size-settings">
+            <label for="chunk-size" class="form-label small">Chunk size (characters, or tokens for token strategy)</label>
+            <input id="chunk-size" name="chunk_size" type="number" min="1" value="1000" class="form-control form-control-sm mb-2" required>
+        </div>
+        <div id="chunk-overlap-settings">
+            <label for="chunk-overlap" class="form-label small">Overlap (sentences for sentence strategy)</label>
+            <input id="chunk-overlap" name="chunk_overlap" type="number" min="0" value="200" class="form-control form-control-sm mb-2" required>
+        </div>
+        <div id="chunk-tokenizer-settings" hidden>
+            <label for="chunk-tokenizer" class="form-label small">Hugging Face tokenizer</label>
+            <input id="chunk-tokenizer" name="tokenizer_name" class="form-control form-control-sm mb-2"
+                   placeholder="Tokenizer name or path">
+        </div>
+        <div id="chunk-sentence-settings" hidden>
+            <label for="chunk-sentence-group" class="form-label small">Sentences per chunk</label>
+            <input id="chunk-sentence-group" name="sentence_group_size" type="number" min="1" value="3"
+                   class="form-control form-control-sm mb-2" required>
+        </div>
+        <div id="chunk-semantic-settings" hidden>
+            <label for="chunk-threshold" class="form-label small">Semantic similarity threshold (-1 to 1)</label>
+            <input id="chunk-threshold" name="semantic_threshold" type="number" min="-1" max="1" step="0.05" value="0.5"
+                   class="form-control form-control-sm mb-2" required>
+            <p class="small">Preview embeds all sentences to calculate exact boundaries and may incur API charges.</p>
+        </div>
+        <div id="chunk-parameters-settings">
+            <label for="chunk-parameters" class="form-label small">Separator options (JSON)</label>
+            <textarea id="chunk-parameters" name="additional_parameters" class="form-control form-control-sm mb-2" rows="2">{}</textarea>
+            <p id="chunk-parameters-hint" class="small"></p>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Save chunking settings</button>
+        <div id="chunking-settings-message" class="small mt-2" role="status" aria-live="polite"></div>
+    </form>
+</div>
+{{ chunking_config_data|json_script:"chunking-config-data" }}
