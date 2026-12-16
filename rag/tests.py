@@ -3,7 +3,9 @@ import tempfile
 from unittest import mock
 
 from django.test import TestCase, override_settings
+from django.urls import reverse
 
+from rag.models import QueryLog
 from rag.pipeline import datasets, metrics
 from rag.pipeline.chunking import chunk_document, make_splitter
 from rag.pipeline.judge import parse_judgement
@@ -271,6 +273,80 @@ class StoreTests(TestCase):
             store.ensure_collection('c', 4, client=client, payload_indexes=False)
 
 
+RAG_TEST = {'GROQ_API_KEY': 'k', 'WARMUP': False}
+
+
+@override_settings(RAG=RAG_TEST)
+class UploadIndexTests(TestCase):
+    """Upload, failure and deletion against a real in-memory Qdrant; only the models are faked."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from django.core.files.storage import FileSystemStorage
+        from qdrant_client import QdrantClient
+        from rag.models import UploadedDocument
+        self.qdrant = QdrantClient(':memory:')
+        self.addCleanup(self.qdrant.close)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        sparse = SimpleNamespace(indices=np.array([1]), values=np.array([1.0]))
+        for patcher in (
+            mock.patch('rag.pipeline.store.get_client', return_value=self.qdrant),
+            mock.patch('rag.pipeline.embedders.embedding_dimension', return_value=2),
+            mock.patch('rag.pipeline.embedders.embed_documents', side_effect=lambda t, *a, **k: [[1.0, 0.0]] * len(t)),
+            mock.patch('rag.pipeline.embedders.sparse_documents', side_effect=lambda t, *a, **k: [sparse] * len(t)),
+            mock.patch.object(UploadedDocument._meta.get_field('file'), 'storage',
+                              FileSystemStorage(location=directory.name)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _upload(self, text=b'hello world'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return self.client.post(reverse('rag:upload'), {'file': SimpleUploadedFile('a.txt', text)})
+
+    def _points(self):
+        from rag.pipeline.config import get_settings
+        name = get_settings().upload_collection
+        return self.qdrant.count(name).count if self.qdrant.collection_exists(name) else 0
+
+    def test_delete_uses_the_collection_recorded_at_ingestion(self):
+        from pathlib import Path
+        from rag.models import UploadedDocument
+        response = self._upload()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._points(), 1)
+        document = UploadedDocument.objects.get()
+        path = Path(document.file.path)
+        self.assertTrue(path.exists())
+        with override_settings(RAG={**RAG_TEST, 'EMBEDDING_MODEL': 'some/other-model'}):
+            deleted = self.client.post(reverse('rag:delete_upload', args=[document.pk]))
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self._points(), 0)
+        self.assertFalse(path.exists())
+
+    def test_failed_ingestion_leaves_nothing_searchable(self):
+        from rag.models import UploadedDocument
+        from rag.pipeline import store
+        real, calls = store.upsert_chunks, []
+
+        def fail_on_second_batch(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError('connection lost')
+            real(*args, **kwargs)
+            self.assertEqual(self._points(), 128)
+        with mock.patch('rag.pipeline.store.upsert_chunks', side_effect=fail_on_second_batch), \
+                self.assertLogs('rag.views', 'ERROR'):
+            response = self._upload(b'some words here. ' * 12000)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self._points(), 0)
+        document = UploadedDocument.objects.get()
+        self.assertEqual((document.status, document.ingestion.status), ('FAILED', 'FAILED'))
+
+
 class PrivateUploadTests(TestCase):
     def test_uploads_are_stored_outside_the_public_media_root(self):
         from pathlib import Path
@@ -278,3 +354,173 @@ class PrivateUploadTests(TestCase):
         from rag.models import UploadedDocument
         location = Path(UploadedDocument._meta.get_field('file').storage.location).resolve()
         self.assertFalse(location.is_relative_to(Path(settings.MEDIA_ROOT).resolve()))
+
+
+@override_settings(RAG=RAG_TEST)
+class BackgroundJudgeTests(TestCase):
+    """The executor is replaced by a Future the test completes by hand."""
+
+    def setUp(self):
+        from concurrent.futures import Future
+        from rag.pipeline.retrieval import RetrievedChunk
+        self.future = Future()
+        self.pool = [
+            RetrievedChunk(point_id=str(i), doc_id=f'd{i}', title='T', text='t', source='squad', chunk_index=0,
+                           page=None, score=1.0)
+            for i in range(4)
+        ]
+        answer = {'answer': 'x', 'model': 'm', 'prompt_tokens': 1, 'completion_tokens': 1}
+        for target, value in (('store.collection_exists', True), ('service.retrieve', (self.pool[:2], self.pool)),
+                              ('service.generate_answer', answer), ('service._EXECUTOR.submit', self.future)):
+            patcher = mock.patch(f'rag.pipeline.{target}', return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _ask(self):
+        return self.client.post(reverse('rag:ask'), {'question': 'q', 'k': 2}, content_type='application/json').json()
+
+    def _quality(self, pk):
+        return self.client.get(reverse('rag:query_quality', args=[pk]))
+
+    def test_answer_does_not_wait_and_scores_arrive_later(self):
+        result = self._ask()  # would hang here if it waited for the judge
+        self.assertEqual((result['answer'], result['quality_pending'], result['metrics']), ('x', True, {}))
+        self.assertTrue(self._quality(result['id']).json()['quality_pending'])
+        self.future.set_result([False, True, True, False])
+        quality = self._quality(result['id']).json()
+        self.assertFalse(quality['quality_pending'])
+        self.assertEqual((quality['metric_source'], quality['relevance']), ('llm_judge', [False, True]))
+        self.assertEqual((quality['metrics']['precision_at_k'], quality['metrics']['recall_at_k']), (0.5, 0.5))
+        self.assertEqual((quality['metrics']['mrr'], quality['metrics']['hit_at_k']), (0.5, 1.0))
+
+    def test_failed_judge_ends_pending_without_scores(self):
+        result = self._ask()
+        self.future.set_exception(RuntimeError('limit for org_01abcDEF'))
+        quality = self._quality(result['id']).json()
+        self.assertEqual((quality['quality_pending'], quality['metric_source'], quality['metrics']), (False, None, {}))
+        self.assertNotIn('org_01abcDEF', quality['error'])
+
+    def test_scores_are_private_to_the_visitor_who_asked(self):
+        result = self._ask()
+        self.client.session.flush()
+        self.client.cookies.clear()
+        self.assertEqual(self._quality(result['id']).status_code, 404)
+
+
+FAKE_RESULT = {
+    'id': 1, 'answer': 'Denver Broncos [1]', 'error': None, 'llm_model': 'm', 'tokens': None,
+    'latency_ms': {'embed': 10, 'search': 5, 'retrieval': 15, 'total': 400}, 'metric_source': 'gold',
+    'metrics': {'precision_at_k': 0.2}, 'gold_answers': ['Denver Broncos'], 'mode': 'hybrid_rerank', 'k': 5,
+    'scope': 'corpus', 'sources': [],
+}
+
+
+@override_settings(RAG={'QDRANT_PATH': tempfile.mkdtemp(), 'DATASET_DIR': tempfile.mkdtemp(), 'GROQ_API_KEY': '', 'WARMUP': False})
+class ViewTests(TestCase):
+    def test_workspace_renders(self):
+        response = self.client.get(reverse('rag:workspace'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'GROQ_API_KEY is not set')
+
+    def test_ask_validates_input(self):
+        url = reverse('rag:ask')
+        self.assertEqual(self.client.post(url, 'not json', content_type='application/json').status_code, 400)
+        self.assertEqual(self.client.post(url, {'question': ''}, content_type='application/json').status_code, 400)
+        self.assertEqual(self.client.post(url, {'question': 'q', 'mode': 'bad'},
+                                          content_type='application/json').status_code, 400)
+        self.assertEqual(self.client.post(url, {'question': 'q', 'k': 99},
+                                          content_type='application/json').status_code, 400)
+
+    def test_ask_rejects_wrong_json_types(self):
+        for body in ('[]', '"text"', '7', 'null', '{"question": 7}', '{"question": null}', '{"question": ["q"]}',
+                     '{"question": "q", "k": Infinity}', '{"question": "q", "k": [5]}',
+                     '{"question": "q", "scope": "uploads", "document": "abc"}',
+                     '{"question": "q", "scope": "uploads", "document": {"id": 1}}'):
+            with self.subTest(body=body):
+                response = self.client.post(reverse('rag:ask'), body, content_type='application/json')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('error', response.json())
+
+    def test_internal_errors_are_not_shown_to_the_visitor(self):
+        with mock.patch('rag.views.answer_question', side_effect=RuntimeError('http://qdrant:6333 refused')), \
+                self.assertLogs('rag.views', 'ERROR'):
+            response = self.client.post(reverse('rag:ask'), {'question': 'q'}, content_type='application/json')
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn('qdrant', response.content.decode())
+
+    def _owner(self):
+        import hashlib
+        self.client.get(reverse('rag:workspace'))
+        return hashlib.sha256(self.client.session['rag_owner'].encode()).hexdigest()
+
+    def test_workspace_embeds_documents_as_json(self):
+        from rag.models import UploadedDocument
+        UploadedDocument.objects.create(owner=self._owner(), title="it's </script><script>x.txt", file='x.txt',
+                                        status='FAILED')
+        html = self.client.get(reverse('rag:workspace')).content.decode()
+        start = html.index('>', html.index('id="documents-data"')) + 1
+        documents = json.loads(html[start:html.index('</script>', start)])
+        self.assertEqual(documents[0]['title'], "it's </script><script>x.txt")
+        self.assertIsNone(documents[0]['ingest_ms'])
+
+    def test_ask_passes_owner_scope_and_returns_result(self):
+        with mock.patch('rag.views.answer_question', return_value=FAKE_RESULT) as answer:
+            response = self.client.post(reverse('rag:ask'), {'question': 'Who won?', 'k': 3, 'mode': 'dense'},
+                                        content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['answer'], 'Denver Broncos [1]')
+        kwargs = answer.call_args.kwargs
+        self.assertEqual((kwargs['scope'], kwargs['mode'], kwargs['k']), ('corpus', 'dense', 3))
+        self.assertEqual(len(kwargs['owner']), 64)
+
+    def test_upload_rejects_unsupported_types(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        response = self.client.post(reverse('rag:upload'), {'file': SimpleUploadedFile('x.exe', b'MZ')})
+        self.assertEqual(response.status_code, 400)
+
+    def test_cannot_query_someone_elses_document(self):
+        from rag.models import UploadedDocument
+        other = UploadedDocument.objects.create(owner='someone-else', title='t', file='x.txt', status='READY')
+        response = self.client.post(reverse('rag:ask'), {'question': 'q', 'scope': 'uploads', 'document': other.pk},
+                                    content_type='application/json')
+        self.assertEqual(response.status_code, 404)
+
+    def test_metrics_endpoint_aggregates_logs(self):
+        for total, precision in ((100, 0.2), (300, 0.4)):
+            QueryLog.objects.create(scope='corpus', question='q', mode='dense', top_k=5, embedding_model='m',
+                                    retrieval_ms=total / 10, total_ms=total, metric_source='gold',
+                                    precision_at_k=precision, recall_at_k=1.0)
+        with mock.patch('rag.views.store.count', return_value=0):
+            data = self.client.get(reverse('rag:metrics')).json()
+        self.assertEqual(data['queries']['count'], 2)
+        self.assertAlmostEqual(data['queries']['latency']['total']['p50'], 200)
+        self.assertAlmostEqual(data['queries']['quality']['gold']['precision_at_k'], 0.3)
+        self.assertEqual(data['queries']['quality']['llm_judge']['n'], 0)
+
+    def _log(self, **fields):
+        return QueryLog.objects.create(**{'scope': 'corpus', 'question': 'q', 'mode': 'dense', 'top_k': 5,
+                                          'embedding_model': 'm', 'total_ms': 100, **fields})
+
+    def _metrics(self, **params):
+        with mock.patch('rag.views.store.count', return_value=0):
+            return self.client.get(reverse('rag:metrics'), params).json()['queries']
+
+    def test_metrics_never_return_other_visitors_questions(self):
+        owner = self._owner()
+        self._log(owner='someone-else', question='their private question', scope='uploads')
+        self._log(owner=owner, question='my question', scope='uploads')
+        queries = self._metrics()
+        self.assertEqual([q['question'] for q in queries['recent']], ['my question'])
+        self.assertEqual(queries['count'], 2)  # anonymous aggregates still cover everyone
+        self.assertEqual(self._metrics(scope='uploads')['count'], 1)  # "My documents" means mine
+
+    def test_quality_is_never_averaged_across_different_k(self):
+        self._log(top_k=5, metric_source='gold', precision_at_k=0.2)
+        self._log(top_k=10, metric_source='gold', precision_at_k=0.1)
+        queries = self._metrics()
+        self.assertEqual((queries['quality_k'], queries['available_k']), (5, [5, 10]))
+        self.assertAlmostEqual(queries['quality']['gold']['precision_at_k'], 0.2)
+        queries = self._metrics(k=10)
+        self.assertEqual((queries['quality_k'], queries['quality']['gold']['n']), (10, 1))
+        self.assertAlmostEqual(queries['quality']['gold']['precision_at_k'], 0.1)
+        self.assertEqual(self._metrics(k='junk')['quality_k'], 5)

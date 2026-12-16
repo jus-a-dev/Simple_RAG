@@ -162,6 +162,11 @@ class ExistingViewFlowTests(TestCase):
             gemini_key='session-gemini', openai_key='session-openai',
         )
 
+    def test_delete_url_in_page_follows_the_url_prefix(self):
+        html = self.client.get(reverse('index')).content.decode()
+        self.assertIn(f"`{reverse('delete_document', args=[0])}`.replace('/0/'", html)
+        self.assertNotIn('fetch(`/delete/', html)
+
     @patch('chat.views.process_pdf', side_effect=ValueError('bad PDF'))
     def test_failed_upload_preserves_failed_status(self, process_pdf):
         with self.assertLogs('chat.views', level='ERROR'):
