@@ -30,6 +30,7 @@ SECRET_KEY = env('SECRET_KEY', default='django-insecure-default-key')
 
 # Gemini API Key
 GOOGLE_API_KEY = env('GOOGLE_API_KEY', default=None)
+RAG_CREDENTIAL_ENCRYPTION_KEY = env('RAG_CREDENTIAL_ENCRYPTION_KEY', default=None)
 
 # Data directory for PVC mounting
 DATA_DIR = env('DATA_DIR', default=str(BASE_DIR))
@@ -46,11 +47,11 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
 
-# HTTPS settings
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
+# HTTPS settings (secure cookies default on, except for local DEBUG over http)
+SESSION_COOKIE_SECURE = env.bool('SESSION_COOKIE_SECURE', default=not DEBUG)
+CSRF_COOKIE_SECURE = env.bool('CSRF_COOKIE_SECURE', default=not DEBUG)
 SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=False) # Traefik usually handles this
-SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_SECONDS = 0 if DEBUG else 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
