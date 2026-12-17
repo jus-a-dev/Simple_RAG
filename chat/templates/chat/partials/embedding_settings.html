@@ -1,0 +1,59 @@
+<div class="bg-white bg-opacity-10 p-3 rounded-3 mb-4">
+    <h5 class="mb-3 small text-uppercase">Embedding settings</h5>
+    <p class="small">Select the same embedding settings when uploading and querying a document.</p>
+    <label for="embedding-config-editor" class="form-label small">Saved configuration</label>
+    <select id="embedding-config-editor" class="form-select form-select-sm mb-2">
+        <option value="">New configuration</option>
+        {% for config in embedding_configs %}
+            <option value="{{ config.id }}" data-provider="{{ config.provider }}"
+                    data-model="{{ config.model_name }}" data-revision="{{ config.model_revision }}"
+                    data-device="{{ config.device }}" data-normalize="{{ config.normalize_embeddings|yesno:'true,false' }}"
+                    data-dimension="{{ config.dimensions|default_if_none:'' }}"
+                    data-clear-url="{% url 'clear_embedding_credential' config.id %}">
+                {{ config.provider }} / {{ config.model_name }}{% if config.provider != 'local' and not config.encrypted_api_key %} (key cleared){% endif %}
+            </option>
+        {% endfor %}
+    </select>
+    <form id="embedding-settings-form" data-save-url="{% url 'save_embedding_config' %}" data-test-url="{% url 'test_embedding_config' %}">
+        {% csrf_token %}
+        <input type="hidden" name="config_id" id="embedding-config-id">
+        <label for="embedding-provider" class="form-label small">Provider</label>
+        <select id="embedding-provider" name="provider" class="form-select form-select-sm mb-2">
+            {% for id, provider in embedding_providers.items %}
+                <option value="{{ id }}">{{ provider.label }}</option>
+            {% endfor %}
+        </select>
+        <label for="embedding-model" class="form-label small">Model</label>
+        <select id="embedding-model" class="form-select form-select-sm mb-2"></select>
+        <input id="embedding-custom-model" name="model_name" class="form-control form-control-sm mb-2"
+               placeholder="Model name" required>
+        <div id="embedding-model-hint" class="small mb-2"></div>
+        <div id="embedding-local-settings">
+            <label for="embedding-revision" class="form-label small">Model revision (optional)</label>
+            <input id="embedding-revision" name="model_revision" class="form-control form-control-sm mb-2"
+                   placeholder="Branch, tag, or commit">
+            <label for="embedding-device" class="form-label small">Device</label>
+            <select id="embedding-device" name="device" class="form-select form-select-sm mb-2">
+                <option value="cpu">CPU</option>
+                <option value="cuda">CUDA</option>
+            </select>
+        </div>
+        <div id="embedding-key-settings">
+            <label for="embedding-api-key" class="form-label small">API key</label>
+            <input id="embedding-api-key" name="api_key" type="password" class="form-control form-control-sm mb-2"
+                   placeholder="Leave blank to keep saved key" autocomplete="off">
+        </div>
+        <div class="form-check mb-2">
+            <input id="embedding-normalize" name="normalize_embeddings" type="checkbox" class="form-check-input">
+            <label for="embedding-normalize" class="form-check-label small">Normalize embeddings</label>
+        </div>
+        <div id="embedding-dimension" class="small mb-2">Dimensions: not measured</div>
+        <div class="d-flex flex-wrap gap-1">
+            <button type="button" id="embedding-test" class="btn btn-light btn-sm">Test embedding</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            <button type="button" id="embedding-clear" class="btn btn-light btn-sm" disabled>Clear credentials</button>
+        </div>
+        <div id="embedding-settings-message" class="small mt-2" role="status" aria-live="polite"></div>
+    </form>
+</div>
+{{ embedding_providers|json_script:"embedding-provider-registry" }}

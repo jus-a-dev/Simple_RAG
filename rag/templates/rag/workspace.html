@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Production RAG · Chat & Metrics</title>
+{% csrf_token %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --surface-2: #efefef; --border: #e2e2e0;
+  --text-primary: #191919; --text-secondary: #666666; --accent: #257de0; --accent-ink: #1b64be;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --good: #0a7d24; --good-bg: #e6f4e9; --bad: #c22e2f; --bad-bg: #fbe9e9; --warn-bg: #fff4dc; --warn: #8a5a00;
+  --grid: #ececec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --surface-2: #262626; --border: #333333;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --accent-ink: #84b9f3;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --good: #4cc463; --good-bg: #16301b; --bad: #eb6263; --bad-bg: #3a1a1a; --warn-bg: #33270d; --warn: #f2c45a;
+    --grid: #2c2c2c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--surface-0); color: var(--text-primary); }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--surface-1); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); }
+.tabs { margin-left: auto; display: flex; gap: 4px; }
+.tab { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); padding: 6px 14px; border-radius: 8px; cursor: pointer; font: inherit; }
+.tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.banner { margin: 12px 20px 0; padding: 10px 14px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
+main { padding: 16px 20px; }
+.chat-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr) 340px; gap: 16px; height: calc(100vh - 110px); min-height: 560px; }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px; overflow: auto; }
+.panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-secondary); margin: 0 0 10px; font-weight: 600; }
+.panel h2:not(:first-child), #answer-quality h2 { margin-top: 18px; }
+label.opt { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer; }
+label.opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.muted { color: var(--text-secondary); font-size: 12px; }
+select, input[type=number], textarea { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; width: 100%; }
+.row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.row > label { min-width: 70px; color: var(--text-secondary); font-size: 13px; }
+button.btn { font: inherit; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.btn:disabled { opacity: .5; cursor: not-allowed; }
+.drop { border: 1.5px dashed var(--border); border-radius: 10px; padding: 14px; text-align: center; cursor: pointer; color: var(--text-secondary); }
+.drop.over { border-color: var(--accent); }
+.doc { display: flex; gap: 6px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.doc .info { flex: 1; min-width: 0; }
+.doc .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc button { border: 0; background: none; color: var(--text-secondary); cursor: pointer; }
+.chat { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.messages { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.msg { max-width: 92%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+.msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+.msg.bot { align-self: flex-start; background: var(--surface-2); }
+.msg.err { background: var(--bad-bg); color: var(--bad); }
+.msg .meta { font-size: 12px; color: var(--text-secondary); margin-top: 6px; white-space: normal; }
+.cite { font-size: 11px; vertical-align: super; color: var(--accent-ink); font-weight: 600; }
+details.sources { margin-top: 8px; white-space: normal; }
+details.sources summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
+.src { border-left: 3px solid var(--border); padding: 4px 8px; margin: 6px 0; font-size: 12.5px; }
+.src.rel { border-left-color: var(--good); }
+.src.irr { border-left-color: var(--bad); }
+.src b { font-weight: 600; }
+.composer { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
+.composer textarea { resize: none; height: 44px; }
+.empty { margin: auto; text-align: center; color: var(--text-secondary); max-width: 420px; }
+.tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.tile { background: var(--surface-2); border-radius: 10px; padding: 10px; }
+.tile .label { font-size: 12px; color: var(--text-secondary); }
+.tile .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.badge { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); }
+.badge.gold { background: var(--good-bg); color: var(--good); }
+.stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--surface-1); margin: 8px 0 6px; }
+.stack span { display: block; min-width: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-secondary); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.kv { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kv span:nth-child(odd) { color: var(--text-secondary); }
+/* dashboard */
+.filters { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.filters select { width: auto; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.kpi .label { font-size: 12.5px; color: var(--text-secondary); }
+.kpi .value { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
+.kpi .sub { font-size: 12px; color: var(--text-secondary); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.card h3 { margin: 0 0 2px; font-size: 14.5px; }
+.card .desc { font-size: 12.5px; color: var(--text-secondary); margin: 0 0 10px; }
+.chart-box { position: relative; height: 260px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.table-wrap { overflow: auto; max-height: 360px; }
+[hidden] { display: none !important; }
+@media (max-width: 1100px) { .chat-layout { grid-template-columns: 1fr; height: auto; } .chat { height: 70vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Production RAG</h1>
+  <div class="chips">
+    <span class="chip" title="Embedding model (local, open source)">{{ config.embedding_model }}</span>
+    <span class="chip" title="Vector database">Qdrant · dense + BM25 hybrid</span>
+    <span class="chip" title="Reranker (local, open source)">{{ config.reranker_model }}</span>
+    <span class="chip" title="LLM (Groq free tier); falls back to {{ config.fallback_models|join:', ' }} on rate limits">Groq · {{ config.groq_model }} + fallbacks</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-tab="chat">Chat</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="dashboard">Dashboard</button>
+  </nav>
+</header>
+{% if not config.groq_configured %}
+<div class="banner">GROQ_API_KEY is not set: retrieval and its metrics still work, but answers will not be generated. Add a free key from console.groq.com to <code>.env</code> and restart.</div>
+{% endif %}
+{% if not corpus_ready %}
+<div class="banner">The SQuAD corpus is not indexed yet. Run <code>python manage.py rag_download_squad</code> then <code>python manage.py rag_ingest_squad</code>. You can still upload your own documents.</div>
+{% endif %}
+
+<main>
+<section id="tab-chat">
+  <div class="chat-layout">
+    <aside class="panel">
+      <h2>Knowledge source</h2>
+      <label class="opt"><input type="radio" name="scope" value="corpus" checked>
+        <span><b>SQuAD corpus</b><br><span class="muted" id="corpus-size">Pre-loaded Wikipedia passages, with ground-truth labels</span></span></label>
+      <label class="opt"><input type="radio" name="scope" value="uploads">
+        <span><b>My documents</b><br><span class="muted">Your uploads, scored by an LLM judge</span></span></label>
+      <div id="corpus-tools">
+        <button class="btn" id="sample-btn" type="button" style="width:100%">Try a labelled SQuAD question</button>
+        <p class="muted">Questions from the SQuAD dev set are scored against ground truth; any other question is scored by the LLM judge.</p>
+      </div>
+      <div id="upload-tools" hidden>
+        <div class="drop" id="drop" tabindex="0">Drop a PDF, TXT or MD file<br><span class="muted">or click to choose (max {{ config.max_upload_mb }} MB)</span></div>
+        <input type="file" id="file" accept=".pdf,.txt,.md,.markdown" hidden>
+        <p class="muted" id="upload-status"></p>
+        <div class="row"><label for="doc-filter">Search in</label>
+          <select id="doc-filter"><option value="">All my documents</option></select></div>
+        <div id="docs"></div>
+      </div>
+      <h2>Retrieval</h2>
+      <div class="row"><label for="mode">Mode</label>
+        <select id="mode">
+          <option value="hybrid_rerank">Hybrid + rerank</option>
+          <option value="hybrid">Hybrid (dense + BM25)</option>
+          <option value="dense">Dense only</option>
+        </select></div>
+      <div class="row"><label for="k">Top k</label><input type="number" id="k" min="1" max="20" value="{{ config.top_k }}"></div>
+      <label class="row" style="cursor:pointer"><input type="checkbox" id="judge" checked style="width:auto"> <span class="muted">Score unlabelled questions with the LLM judge (one extra Groq call)</span></label>
+    </aside>
+
+    <section class="panel chat">
+      <div class="messages" id="messages">
+        <div class="empty" id="empty">
+          <p><b>Ask anything about the corpus or your documents.</b></p>
+          <p class="muted">Each answer shows how long every stage took and how good retrieval was: precision@k, recall@k, MRR.</p>
+        </div>
+      </div>
+      <form class="composer" id="composer">
+        <textarea id="question" placeholder="Ask a question…" required maxlength="2000"></textarea>
+        <button class="btn primary" id="send" type="submit">Ask</button>
+      </form>
+    </section>
+
+    <aside class="panel" id="last">
+      <h2>Last answer</h2>
+      <p class="muted" id="last-empty">Metrics for your latest question appear here.</p>
+      <div id="last-body" hidden>
+        <div id="last-source"></div>
+        <h2>Latency</h2>
+        <div class="kv" id="lat-kv"></div>
+        <div class="stack" id="lat-stack" role="img"></div>
+        <div class="legend" id="lat-legend"></div>
+        <h2>Retrieval quality @<span id="last-k"></span></h2>
+        <div class="tiles" id="quality-tiles"></div>
+        <div id="answer-quality"></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<section id="tab-dashboard" hidden>
+  <div class="filters">
+    <label for="dash-scope" class="muted">Queries from</label>
+    <select id="dash-scope">
+      <option value="all">All queries</option>
+      <option value="corpus">SQuAD corpus</option>
+      <option value="uploads">My documents</option>
+    </select>
+    <label for="dash-k" class="muted">Live quality at k</label>
+    <select id="dash-k"></select>
+    <button class="btn" id="refresh" type="button">Refresh</button>
+    <span class="muted" id="dash-updated"></span>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <div class="grid2">
+    <div class="card">
+      <h3>Latency by pipeline stage</h3>
+      <p class="desc">Milliseconds, over the last 500 live queries. Total is what a user waits for; the judge runs in the background and does not delay the answer.</p>
+      <div class="chart-box"><canvas id="chart-stages"></canvas></div>
+    </div>
+    <div class="card">
+      <h3>End-to-end latency per query</h3>
+      <p class="desc">Milliseconds, oldest to newest (your last 100 queries).</p>
+      <div class="chart-box"><canvas id="chart-timeline"></canvas></div>
+    </div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h3>Offline evaluation: recall@k by run</h3>
+      <p class="desc">Share of held-out SQuAD dev questions whose gold passage is in the top k. Run <code>python manage.py rag_eval</code> to add runs.</p>
+      <div class="chart-box"><canvas id="chart-evals"></canvas></div>
+    </div>
+    <div class="card">
+      <h3>Live retrieval quality</h3>
+      <p class="desc">Averages over live queries that used the selected k. Ground truth = labelled SQuAD questions; LLM judge = everything else (recall is pooled over the top 10 candidates).</p>
+      <div class="table-wrap"><table id="quality-table"></table></div>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+    <h3>Evaluation runs</h3>
+    <p class="desc">Each row is one <code>rag_eval</code> run on the same held-out questions. Answer metrics only cover the questions sent to Groq.</p>
+    <div class="table-wrap"><table id="eval-table"></table></div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h3>Ingestion runs</h3>
+      <p class="desc">Throughput of the indexing pipeline (load, chunk, embed, BM25, upsert).</p>
+      <div class="table-wrap"><table id="ingest-table"></table></div>
+    </div>
+    <div class="card">
+      <h3>Recent queries</h3>
+      <p class="desc">Your latest questions with their latency and quality. Other visitors' questions are never shown.</p>
+      <div class="table-wrap"><table id="recent-table"></table></div>
+    </div>
+  </div>
+</section>
+</main>
+
+{{ documents|json_script:"documents-data" }}
+<script>
+const URLS = {
+  ask: "{% url 'rag:ask' %}", upload: "{% url 'rag:upload' %}", sample: "{% url 'rag:sample_question' %}",
+  metrics: "{% url 'rag:metrics' %}", quality: id => `{% url 'rag:query_quality' 0 %}`.replace('/0/', `/${id}/`),
+  del: id => `{% url 'rag:delete_upload' 0 %}`.replace('/0/', `/${id}/`),
+};
+const CSRF = document.querySelector('[name=csrfmiddlewaretoken]').value;
+let documents = JSON.parse(document.getElementById('documents-data').textContent);
+const $ = id => document.getElementById(id);
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const STAGES = [['embed', 'Query embedding', '--series-1'], ['search', 'Vector search', '--series-2'],
+                ['rerank', 'Rerank', '--series-3'], ['generate', 'LLM generation', '--series-4']];
+const pct = v => v == null ? '–' : `${(v * 100).toFixed(1)}%`;
+const ms = v => v == null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(v < 10 ? 1 : 0)} ms`;
+const num = v => v == null ? '–' : Number(v).toLocaleString();
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v; else if (k === 'text') node.textContent = v; else node.setAttribute(k, v);
+  }
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+}
+
+// ---------- tabs (#dashboard links straight to the dashboard) ----------
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === name));
+  $('tab-chat').hidden = name !== 'chat';
+  $('tab-dashboard').hidden = name !== 'dashboard';
+  if (name === 'dashboard') loadDashboard();
+}
+document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
+  history.replaceState(null, '', tab.dataset.tab === 'dashboard' ? '#dashboard' : location.pathname);
+  showTab(tab.dataset.tab);
+}));
+
+// ---------- scope & documents ----------
+const scope = () => document.querySelector('input[name=scope]:checked').value;
+document.querySelectorAll('input[name=scope]').forEach(r => r.addEventListener('change', () => {
+  $('corpus-tools').hidden = scope() !== 'corpus';
+  $('upload-tools').hidden = scope() !== 'uploads';
+}));
+function renderDocs() {
+  const list = $('docs'); list.replaceChildren();
+  const filter = $('doc-filter'); const current = filter.value;
+  filter.replaceChildren(el('option', {value: '', text: 'All my documents'}));
+  if (!documents.length) list.append(el('p', {class: 'muted', text: 'No documents yet.'}));
+  for (const d of documents) {
+    const info = d.status === 'READY' ? `${d.chunks} chunks · ${d.pages || 1} pages · ${ms(d.ingest_ms)}` : d.status.toLowerCase();
+    const del = el('button', {title: 'Delete', 'aria-label': `Delete ${d.title}`, text: '✕'});
+    del.addEventListener('click', async () => {
+      if (!confirm(`Delete ${d.title}?`)) return;
+      del.disabled = true;
+      try {
+        const res = await fetch(URLS.del(d.id), {method: 'POST', headers: {'X-CSRFToken': CSRF}});
+        // 404 = already gone (e.g. deleted in another tab), so drop it from the list too.
+        if (!res.ok && res.status !== 404) throw new Error(`server returned ${res.status}`);
+        documents = documents.filter(x => x.id !== d.id);
+        $('upload-status').textContent = '';
+      } catch (e) { $('upload-status').textContent = `Could not delete ${d.title}: ${e.message}`; }
+      renderDocs();
+    });
+    list.append(el('div', {class: 'doc'}, el('div', {class: 'info'}, el('span', {class: 'name', title: d.title, text: d.title}),
+                   el('span', {class: 'muted', text: info})), del));
+    if (d.status === 'READY') filter.append(el('option', {value: d.id, text: d.title}));
+  }
+  filter.value = [...filter.options].some(o => o.value === current) ? current : '';
+}
+async function upload(file) {
+  $('upload-status').textContent = `Indexing ${file.name}…`;
+  const form = new FormData(); form.append('file', file);
+  try {
+    const res = await fetch(URLS.upload, {method: 'POST', body: form, headers: {'X-CSRFToken': CSRF}});
+    const data = await res.json();
+    if (data.document) documents = [data.document, ...documents.filter(d => d.id !== data.document.id)];
+    $('upload-status').textContent = res.ok
+      ? `Indexed ${data.document.chunks} chunks in ${ms(data.ingestion.total_ms)} (embedding ${ms(data.ingestion.embed_ms)}, upsert ${ms(data.ingestion.upsert_ms)}).`
+      : data.error;
+  } catch (e) { $('upload-status').textContent = `Upload failed: ${e}`; }
+  renderDocs();
+}
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') $('file').click(); });
+$('file').addEventListener('change', e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+renderDocs();
+
+$('sample-btn').addEventListener('click', async () => {
+  const res = await fetch(URLS.sample); const data = await res.json();
+  if (data.question) { $('question').value = data.question; $('question').focus(); }
+});
+
+// ---------- chat ----------
+function answerNode(text) {
+  const frag = document.createDocumentFragment();
+  for (const part of text.split(/([\[【]\d+(?:[\]】][\[【]\d+)*[\]】])/g)) {
+    if (/^[\[【]\d+/.test(part)) frag.append(el('span', {class: 'cite', text: part})); else frag.append(part);
+  }
+  return frag;
+}
+function addMessage(cls, content) {
+  $('empty')?.remove();
+  const node = el('div', {class: `msg ${cls}`}); node.append(content);
+  $('messages').append(node); node.scrollIntoView({block: 'end'});
+  return node;
+}
+$('question').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('composer').requestSubmit(); } });
+$('composer').addEventListener('submit', async e => {
+  e.preventDefault();
+  const question = $('question').value.trim(); if (!question) return;
+  if (scope() === 'uploads' && !documents.some(d => d.status === 'READY')) { addMessage('bot err', 'Upload a document first, or switch to the SQuAD corpus.'); return; }
+  addMessage('user', question); $('question').value = ''; $('send').disabled = true;
+  const pending = addMessage('bot', 'Retrieving and generating…');
+  try {
+    const res = await fetch(URLS.ask, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
+      body: JSON.stringify({question, scope: scope(), mode: $('mode').value, k: Number($('k').value),
+                            judge: $('judge').checked, document: scope() === 'uploads' ? $('doc-filter').value || null : null})});
+    const data = await res.json();
+    pending.remove();
+    if (!res.ok) { addMessage('bot err', data.error || 'Request failed'); return; }
+    const node = renderAnswer(data); renderLast(data);
+    if (data.quality_pending) pollQuality(data, node);
+  } catch (err) { pending.remove(); addMessage('bot err', `Request failed: ${err}`); }
+  finally { $('send').disabled = false; }
+});
+let lastId = null;
+// The judge scores the retrieval after the answer is shown; fill the numbers in when they arrive.
+async function pollQuality(data, node) {
+  for (let attempt = 0; attempt < 45; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, attempt < 10 ? 1000 : 2000));
+    let quality;
+    try {
+      const res = await fetch(URLS.quality(data.id));
+      if (!res.ok) break;
+      quality = await res.json();
+    } catch (e) { continue; }
+    if (quality.quality_pending) continue;
+    data.metric_source = quality.metric_source; data.metrics = quality.metrics; data.latency_ms.judge = quality.judge_ms;
+    data.sources.forEach((s, i) => { s.relevant = quality.relevance[i]; });
+    const old = node.querySelector('details.sources'); const fresh = sourcesNode(data);
+    fresh.open = old.open; old.replaceWith(fresh);
+    break;
+  }
+  data.quality_pending = false;
+  if (lastId === data.id) renderLast(data);
+}
+function renderAnswer(data) {
+  const body = document.createDocumentFragment();
+  if (data.answer) body.append(answerNode(data.answer));
+  else body.append(el('span', {text: data.error || 'No answer generated.'}));
+  const meta = [`${ms(data.latency_ms.total ?? data.latency_ms.retrieval)} ${data.answer ? 'total' : 'retrieval'}`,
+                data.mode.replace('_', ' + '), data.llm_model].filter(Boolean).join(' · ');
+  body.append(el('div', {class: 'meta', text: meta}));
+  if (data.answer && data.error) body.append(el('div', {class: 'meta', text: data.error}));
+  body.append(sourcesNode(data));
+  return addMessage(`bot${data.answer ? '' : ' err'}`, body);
+}
+function sourcesNode(data) {
+  const details = el('details', {class: 'sources'}, el('summary', {text: `${data.sources.length} retrieved passages`}));
+  for (const s of data.sources) {
+    const mark = s.relevant === true ? 'rel' : s.relevant === false ? 'irr' : '';
+    const tag = s.relevant === true ? ' · relevant' : s.relevant === false ? ' · not relevant' : '';
+    const score = s.rerank_score != null ? `rerank ${s.rerank_score.toFixed(2)}` : `score ${s.score.toFixed(3)}`;
+    details.append(el('div', {class: `src ${mark}`},
+      el('b', {text: `[${s.rank}] ${s.title}${s.page ? `, p.${s.page}` : ''}`}),
+      el('span', {class: 'muted', text: ` ${score}${tag}`}), el('div', {text: s.text})));
+  }
+  return details;
+}
+function renderLast(data) {
+  lastId = data.id;
+  $('last-empty').hidden = true; $('last-body').hidden = false;
+  const src = $('last-source'); src.replaceChildren();
+  if (data.metric_source === 'gold') src.append(el('span', {class: 'badge gold', text: '✓ Scored against SQuAD ground truth'}));
+  else if (data.metric_source === 'llm_judge') src.append(el('span', {class: 'badge', text: '⚖ Scored by LLM judge'}));
+  else if (data.quality_pending) src.append(el('span', {class: 'badge', text: '⏳ LLM judge is scoring…'}));
+  else src.append(el('span', {class: 'badge', text: 'No quality score (unlabelled, judge off or unavailable)'}));
+  const lat = data.latency_ms;
+  const kv = $('lat-kv'); kv.replaceChildren();
+  const rows = [['Query embedding', lat.embed], ['Vector search', lat.search], ['Rerank', lat.rerank],
+                ['Retrieval subtotal', lat.retrieval], ['LLM generation', lat.generate], ['Total (user wait)', lat.total],
+                ['LLM judge (background)', lat.judge]];
+  for (const [name, value] of rows) if (value != null) kv.append(el('span', {text: name}), el('span', {text: ms(value)}));
+  const stack = $('lat-stack'); stack.replaceChildren(); $('lat-legend').replaceChildren();
+  const sum = STAGES.reduce((a, [key]) => a + (lat[key] || 0), 0);
+  stack.setAttribute('aria-label', STAGES.map(([k, n]) => `${n} ${ms(lat[k])}`).join(', '));
+  for (const [key, name, color] of STAGES) {
+    if (!lat[key]) continue;
+    stack.append(el('span', {style: `flex:${lat[key] / sum};background:var(${color})`, title: `${name}: ${ms(lat[key])}`}));
+    $('lat-legend').append(el('span', {}, el('i', {style: `background:var(${color})`}), `${name} ${ms(lat[key])}`));
+  }
+  $('last-k').textContent = data.k;
+  const m = data.metrics || {}; const tiles = $('quality-tiles'); tiles.replaceChildren();
+  const recallLabel = data.metric_source === 'llm_judge' ? `Recall@${data.k} (pooled)` : `Recall@${data.k}`;
+  for (const [label, value] of [[`Precision@${data.k}`, m.precision_at_k], [recallLabel, m.recall_at_k], ['MRR', m.mrr],
+                                ['Context precision', m.context_precision], [`nDCG@${data.k}`, m.ndcg_at_k], [`Hit@${data.k}`, m.hit_at_k]]) {
+    tiles.append(el('div', {class: 'tile'}, el('div', {class: 'label', text: label}), el('div', {class: 'value', text: pct(value)})));
+  }
+  const aq = $('answer-quality'); aq.replaceChildren();
+  if (data.gold_answers) {
+    aq.append(el('h2', {text: 'Answer vs ground truth'}));
+    if (m.f1 != null) aq.append(el('div', {class: 'kv'}, el('span', {text: 'Token F1'}), el('span', {text: pct(m.f1)}),
+      el('span', {text: 'Exact match'}), el('span', {text: pct(m.exact_match)}),
+      el('span', {text: 'Contains gold answer'}), el('span', {text: pct(m.answer_contains)})));
+    aq.append(el('p', {class: 'muted', text: `Gold answer: ${data.gold_answers.join(' | ')}`}));
+  }
+}
+
+// ---------- dashboard ----------
+const charts = {};
+Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+Chart.defaults.font.size = 12;
+function baseOptions(yTitle) {
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: {mode: 'index', intersect: false},
+    plugins: {legend: {position: 'top', align: 'start', labels: {color: css('--text-secondary'), boxWidth: 10, boxHeight: 10, useBorderRadius: true, borderRadius: 2}},
+              tooltip: {backgroundColor: css('--surface-1'), titleColor: css('--text-primary'), bodyColor: css('--text-primary'),
+                        borderColor: css('--border'), borderWidth: 1, padding: 10}},
+    scales: {x: {grid: {display: false}, ticks: {color: css('--text-secondary')}, border: {color: css('--grid')}},
+             y: {beginAtZero: true, grid: {color: css('--grid')}, border: {display: false}, ticks: {color: css('--text-secondary')},
+                 title: {display: !!yTitle, text: yTitle, color: css('--text-secondary')}}},
+  };
+}
+function draw(id, config) { charts[id]?.destroy(); charts[id] = new Chart($(id), config); }
+function table(id, head, rows) {
+  const t = $(id); t.replaceChildren();
+  t.append(el('thead', {}, el('tr', {}, ...head.map(([h, n]) => el('th', {class: n ? 'num' : '', text: h})))));
+  const body = el('tbody');
+  if (!rows.length) body.append(el('tr', {}, el('td', {colspan: head.length, class: 'muted', text: 'No data yet.'})));
+  for (const row of rows) body.append(el('tr', {}, ...row.map((c, i) => el('td', {class: head[i][1] ? 'num' : '', text: c ?? '–'}))));
+  t.append(body);
+}
+function kpi(label, value, sub) {
+  return el('div', {class: 'kpi'}, el('div', {class: 'label', text: label}), el('div', {class: 'value', text: value}),
+            sub ? el('div', {class: 'sub', text: sub}) : null);
+}
+const shortModel = m => (m || '').split('/').pop();
+async function loadDashboard() {
+  let d;
+  try {
+    const res = await fetch(`${URLS.metrics}?scope=${$('dash-scope').value}&k=${$('dash-k').value}`);
+    if (!res.ok) throw new Error(`server returned ${res.status}`);
+    d = await res.json();
+  } catch (e) { $('dash-updated').textContent = `Could not load metrics: ${e.message}`; return; }
+  $('dash-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  $('corpus-size').textContent = d.corpus.documents ? `${num(d.corpus.documents)} Wikipedia passages, with ground-truth labels` : 'Not indexed yet';
+  const lat = d.queries.latency, gold = d.queries.quality.gold, judged = d.queries.quality.llm_judge;
+  // Headline eval = the newest run of the pipeline as currently configured.
+  const latestEval = d.evals.find(e => e.mode === 'hybrid_rerank' && e.candidates === d.config.candidates
+                                      && e.embedding_model === d.config.embedding_model) || d.evals[0];
+  const k = d.queries.quality_k;
+  $('dash-k').replaceChildren(...(d.queries.available_k.length ? d.queries.available_k : [k]).map(v => el('option', {value: v, text: v})));
+  $('dash-k').value = k;
+  const kp = $('kpis'); kp.replaceChildren(
+    kpi('Corpus', num(d.corpus.documents), `${num(d.corpus.chunks)} chunks · ${d.corpus.dataset}`),
+    kpi('Retrieval latency p50 / p95', lat.retrieval ? `${ms(lat.retrieval.p50)} / ${ms(lat.retrieval.p95)}` : '–', `${d.queries.count} live queries`),
+    kpi('End-to-end latency p50 / p95', lat.total ? `${ms(lat.total.p50)} / ${ms(lat.total.p95)}` : '–', 'incl. Groq generation (model shown per answer)'),
+    kpi(`Eval recall@${latestEval?.k ?? k}`, latestEval ? pct(latestEval.metrics.recall_at_k) : '–',
+        latestEval ? `${latestEval.questions} held-out questions · ${latestEval.mode.replace('_', ' + ')}` : 'run rag_eval'),
+    kpi('Eval MRR', latestEval ? pct(latestEval.metrics.mrr) : '–', latestEval ? shortModel(latestEval.embedding_model) : ''),
+    kpi(`Live precision@${k}`, pct(gold.n ? gold.precision_at_k : judged.precision_at_k),
+        gold.n ? `ground truth, ${gold.n} questions` : judged.n ? `LLM judge, ${judged.n} questions` : 'no scored queries yet'),
+    kpi(`Live recall@${k}`, pct(gold.n ? gold.recall_at_k : judged.recall_at_k),
+        gold.n ? `ground truth, ${gold.n} questions` : judged.n ? `pooled, ${judged.n} questions` : 'no scored queries yet'),
+  );
+
+  const stageKeys = [['embed', 'Query embedding'], ['search', 'Vector search'], ['rerank', 'Rerank'], ['generate', 'LLM generation'], ['total', 'Total'], ['judge', 'LLM judge']];
+  const present = stageKeys.filter(([key]) => lat[key]);
+  draw('chart-stages', {type: 'bar', data: {labels: present.map(([, n]) => n), datasets: [
+      {label: 'p50', data: present.map(([key]) => lat[key].p50), backgroundColor: css('--series-1'), borderRadius: 4, maxBarThickness: 22},
+      {label: 'p95', data: present.map(([key]) => lat[key].p95), backgroundColor: css('--series-2'), borderRadius: 4, maxBarThickness: 22}]},
+    options: {...baseOptions('ms'), indexAxis: 'y', scales: {
+      x: {beginAtZero: true, grid: {color: css('--grid')}, border: {display: false}, ticks: {color: css('--text-secondary')}, title: {display: true, text: 'ms', color: css('--text-secondary')}},
+      y: {grid: {display: false}, ticks: {color: css('--text-secondary')}}}}});
+
+  const recent = [...d.queries.recent].reverse();
+  draw('chart-timeline', {type: 'line', data: {labels: recent.map((_, i) => i + 1), datasets: [
+      {label: 'Total (user wait)', data: recent.map(q => q.total_ms), borderColor: css('--series-1'), backgroundColor: css('--series-1'), borderWidth: 2, pointRadius: recent.length < 30 ? 4 : 0, pointHoverRadius: 5, spanGaps: true, tension: 0},
+      {label: 'Retrieval only', data: recent.map(q => q.retrieval_ms), borderColor: css('--series-2'), backgroundColor: css('--series-2'), borderWidth: 2, pointRadius: recent.length < 30 ? 4 : 0, pointHoverRadius: 5, tension: 0}]},
+    options: {...baseOptions('ms'), plugins: {...baseOptions().plugins, tooltip: {...baseOptions().plugins.tooltip,
+      callbacks: {title: items => recent[items[0].dataIndex].question, label: item => `${item.dataset.label}: ${ms(item.raw)}`}}},
+      scales: {...baseOptions('ms').scales, x: {...baseOptions().scales.x, title: {display: true, text: 'query', color: css('--text-secondary')}}}}});
+
+  const evals = [...d.evals].reverse().slice(-8);
+  const cut = [['recall_at_1', 'Recall@1', '--series-1'], ['recall_at_5', 'Recall@5', '--series-2'], ['recall_at_10', 'Recall@10', '--series-3']];
+  draw('chart-evals', {type: 'bar', data: {
+      labels: evals.map(e => [`#${e.id} ${e.mode.replace('_', '+')}${e.mode === 'hybrid_rerank' ? ` (${e.candidates})` : ''}`, shortModel(e.embedding_model)]),
+      datasets: cut.map(([key, label, color]) => ({label, data: evals.map(e => e.metrics[key] * 100), backgroundColor: css(color), borderRadius: 4, maxBarThickness: 20}))},
+    options: {...baseOptions('% of questions'), plugins: {...baseOptions().plugins, tooltip: {...baseOptions().plugins.tooltip,
+      callbacks: {label: item => `${item.dataset.label}: ${item.raw.toFixed(1)}%`}}},
+      scales: {...baseOptions().scales, y: {...baseOptions('% of questions').scales.y, max: 100}}}});
+
+  table('quality-table', [['Metric'], ['Ground truth', 1], ['LLM judge', 1]], [
+    ['Questions', gold.n, judged.n].map(String),
+    [`Precision@${k}`, pct(gold.precision_at_k), pct(judged.precision_at_k)],
+    [`Recall@${k}`, pct(gold.recall_at_k), pct(judged.recall_at_k)],
+    ['MRR', pct(gold.mrr), pct(judged.mrr)],
+    ['Context precision (AP)', pct(gold.context_precision), pct(judged.context_precision)],
+    [`nDCG@${k}`, pct(gold.ndcg_at_k), pct(judged.ndcg_at_k)],
+    ['Answer F1', pct(gold.answer_f1), '–'],
+  ]);
+  table('eval-table', [['Run'], ['Mode'], ['Cand.', 1], ['Embedding'], ['Corpus', 1], ['Qs', 1], ['P@k', 1], ['R@1', 1], ['R@k', 1], ['R@10', 1], ['MRR', 1], ['nDCG', 1], ['F1 (n)', 1], ['Retrieval p50/p95', 1], ['Generate p50', 1]],
+    d.evals.map(e => [`#${e.id}`, e.mode.replace('_', ' + '), e.mode === 'dense' ? '–' : e.candidates, shortModel(e.embedding_model), num(e.corpus_size), e.questions,
+      pct(e.metrics.precision_at_k), pct(e.metrics.recall_at_1), `${pct(e.metrics.recall_at_k)} @${e.k}`, pct(e.metrics.recall_at_10),
+      pct(e.metrics.mrr), pct(e.metrics.ndcg_at_k), e.generated ? `${pct(e.metrics.f1)} (${e.generated})` : '–',
+      `${ms(e.latency.retrieval?.p50)} / ${ms(e.latency.retrieval?.p95)}`, ms(e.latency.generate?.p50)]));
+  table('ingest-table', [['Run'], ['Source'], ['Status'], ['Embedding'], ['Docs', 1], ['Chunks', 1], ['Time', 1], ['Chunks/s', 1], ['Embed', 1], ['Upsert', 1]],
+    d.ingestions.map(r => [`#${r.id}`, r.source, r.status.toLowerCase(), shortModel(r.embedding_model), num(r.documents), num(r.chunks), ms(r.total_ms),
+      r.chunks_per_second ? r.chunks_per_second.toFixed(0) : '–', ms(r.embed_ms), ms(r.upsert_ms)]));
+  table('recent-table', [['Question'], ['Scope'], ['Retrieval', 1], ['Total', 1], ['P@k', 1], ['R@k', 1], ['Scored by']],
+    d.queries.recent.slice(0, 50).map(q => [q.question, q.scope, ms(q.retrieval_ms), ms(q.total_ms), pct(q.precision_at_k), pct(q.recall_at_k),
+      q.metric_source === 'gold' ? 'ground truth' : q.metric_source === 'llm_judge' ? 'LLM judge' : '–']));
+}
+$('refresh').addEventListener('click', loadDashboard);
+$('dash-scope').addEventListener('change', loadDashboard);
+$('dash-k').addEventListener('change', loadDashboard);
+if (location.hash === '#dashboard') showTab('dashboard');
+fetch(URLS.metrics).then(r => r.json()).then(d => {
+  if (d.corpus.documents) $('corpus-size').textContent = `${num(d.corpus.documents)} Wikipedia passages, with ground-truth labels`;
+}).catch(() => {});
+</script>
+</body>
+</html>
