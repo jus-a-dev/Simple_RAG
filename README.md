@@ -1,17 +1,228 @@
-# Simple RAG → Production RAG
+# Simple RAG
 
-A Django RAG application with two ways to chat, on one page:
+A production-style retrieval-augmented generation (RAG) app in Django that runs entirely on free tiers.
+You can chat with a pre-loaded corpus of **20,958 Wikipedia passages** or with your own documents. Every
+answer shows how long each stage took and how good the retrieval was.
 
-1. **A pre-loaded corpus of 20,958 Wikipedia passages** (SQuAD v1.1, open data, CC BY-SA 4.0), whose
-   10,570 human-labelled questions double as a golden dataset: no hand-built eval set needed.
-2. **Your own documents** (PDF, TXT, Markdown), uploaded and indexed in seconds.
+| | |
+|---|---|
+| Corpus | 20,958 passages (SQuAD v1.1), 22,663 chunks |
+| Retrieval quality | **Recall@5 95.4%**, Recall@1 84.4%, MRR 0.890 on 500 held-out questions |
+| Latency (p50) | 435 ms retrieval, **1.0 s end to end** with the LLM answer, on a laptop CPU |
+| Cost | Nothing: local open-source models, open-source Qdrant, Groq's free API |
 
-Every answer shows its **latency per stage** (query embedding, vector search, rerank, LLM generation)
-and its **retrieval quality** (precision@k, recall@k, MRR, context precision, nDCG). A **Dashboard**
-tab aggregates live queries, offline evaluation runs and ingestion throughput.
+## Features
 
-Everything runs on free tiers: open-source models run locally on CPU, Qdrant is open source (or the
-Qdrant Cloud free tier), and answers come from Groq's free API.
+- **Two knowledge sources on one page**: the pre-loaded SQuAD corpus, or your own PDF, TXT and Markdown
+  uploads. Uploads are private to your browser session.
+- **Hybrid retrieval**: dense embeddings and BM25 fused with RRF, then a cross-encoder reranker.
+- **Cited answers** from Groq's free tier, with automatic fallback across models when a quota runs out.
+- **Metrics on every answer**: latency per stage (embedding, search, rerank, generation) and retrieval
+  quality (precision@k, recall@k, MRR, context precision, nDCG).
+  - Questions from SQuAD are scored against ground truth.
+  - Anything else is scored by an LLM judge in the background, so the answer is never delayed.
+- **Dashboard** with live latency percentiles, live quality per k, offline evaluation runs and ingestion
+  throughput.
+- **Offline evaluation and benchmarks** as management commands. The results are exported to
+  [`docs/results/`](docs/results/).
+
+## Results
+
+All numbers come from runs stored in [`docs/results/`](docs/results/). To regenerate that folder from your
+own runs, use `python manage.py rag_export_results`.
+
+**Setup**: 20,958 passages (22,663 chunks), 500 held-out SQuAD dev questions (the same seeded sample for every
+run), k = 5, Qdrant server 1.20, and a laptop CPU (Ryzen 7 5800U, power-save governor).
+
+### Retrieval pipeline
+
+| Pipeline | R@1 | R@3 | R@5 | R@10 | MRR | Context precision | nDCG@5 | P@5 | Retrieval p50 / p95 |
+|---|---|---|---|---|---|---|---|---|---|
+| Baseline: bge-small, dense | 57.8% | 75.0% | 79.6% | 85.4% | 0.668 | 0.668 | 0.700 | 16.3% | 10 / 12 ms |
+| arctic-embed-m, dense | 72.2% | 85.4% | 89.2% | 92.0% | 0.789 | 0.789 | 0.815 | 18.4% | 27 / 33 ms |
+| + BM25 hybrid (RRF) | 77.0% | 90.0% | 93.2% | 95.6% | 0.839 | 0.839 | 0.863 | 19.2% | 27 / 32 ms |
+| **+ rerank top 20 (default)** | **84.4%** | **93.2%** | **95.4%** | **96.8%** | **0.890** | **0.890** | **0.906** | **19.6%** | 371 / 423 ms |
+| + rerank top 10 | 84.4% | 93.4% | 94.6% | 95.6% | 0.889 | 0.889 | 0.904 | 19.4% | 267 / 352 ms |
+
+R@k is the share of questions whose gold passage is in the top k. Hit@5 equals R@5 here because every
+question has one gold passage.
+
+What each step contributes:
+
+- **A better embedding model** is the largest single gain. arctic-embed-m adds 14.4 points of R@1 over
+  bge-small.
+- **BM25 hybrid** adds 4.0 points of R@5 at no extra latency. It catches the exact names and numbers that
+  dense vectors miss.
+- **The reranker** adds 7.4 points of R@1. On CPU it is also the most expensive retrieval stage.
+- **Reranking 10 candidates instead of 20** (`RAG_CANDIDATES=10`) cuts retrieval latency by 28% and costs
+  0.8 points of R@5.
+
+### Latency per stage
+
+These are the default pipeline's timings with answer generation (run #13), in milliseconds:
+
+| Stage | p50 | p95 |
+|---|---|---|
+| Query embedding | 25 | 31 |
+| Vector search (Qdrant server) | 9 | 22 |
+| Rerank (20 candidates, CPU) | 399 | 465 |
+| **Retrieval subtotal** | **435** | **503** |
+| LLM generation (Groq `openai/gpt-oss-20b`) | 566 | 919 |
+| **Total (what the user waits for)** | **1,014** | **1,469** |
+
+The reranker and the LLM take about 95% of the time. Vector search on a Qdrant server takes under 10 ms. The
+same search in embedded Qdrant took about 440 ms, which is why a server is recommended (see
+[Quick start](#quick-start)).
+
+### Answer quality
+
+These answers are from the default pipeline with `openai/gpt-oss-20b`. Only the first 38 questions were
+generated before the run reached the model's free daily request quota.
+
+| Metric | Score |
+|---|---|
+| Exact match (official SQuAD normalisation) | 28.9% |
+| Token F1 | 53.1% |
+| Answer contains the gold answer | 78.9% |
+
+Exact match is low because the model answers in short sentences rather than bare SQuAD spans. "Contains the
+gold answer" is the fairer measure for a chat answer.
+
+### Embedding models
+
+This benchmark compares five open models with dense retrieval only. It uses the 2,067 SQuAD dev passages and
+the same 500 questions (`python manage.py rag_benchmark_embeddings`):
+
+| Model | R@1 | R@5 | R@10 | MRR | Query embed p50 |
+|---|---|---|---|---|---|
+| BAAI/bge-small-en-v1.5 | 65.8% | 88.8% | 92.6% | 0.752 | 21 ms |
+| ibm-granite/granite-embedding-small-english-r2 | 67.2% | 87.8% | 92.6% | 0.758 | 22 ms |
+| nomic-ai/nomic-embed-text-v1.5-Q | 65.4% | 88.4% | 93.6% | 0.745 | 39 ms |
+| BAAI/bge-base-en-v1.5 | 67.8% | 90.2% | 94.8% | 0.769 | 62 ms |
+| **snowflake/snowflake-arctic-embed-m** (default) | **77.6%** | **93.2%** | **95.6%** | **0.839** | 60 ms |
+
+These scores are higher than in the pipeline table because this corpus is 10 times smaller.
+
+### Ingestion
+
+| Embedding model | Passages | Chunks | Total time | Chunks/s | Embedding share |
+|---|---|---|---|---|---|
+| snowflake-arctic-embed-m | 20,958 | 22,663 | 30.0 min | 12.6 | 92% |
+| bge-small-en-v1.5 | 20,958 | 22,663 | 12.3 min | 30.7 | 81% |
+
+Ingestion is CPU-bound by the embedding model. Chunking and BM25 encoding take seconds, and upserts take
+about 2.3 minutes in embedded Qdrant. Copying finished vectors to a server with `rag_copy_store` takes about
+10 seconds per collection.
+
+## How the metrics are computed
+
+### Ground truth (SQuAD)
+
+Each SQuAD dev question is labelled with the one paragraph that answers it. The metrics are computed over
+the top-k chunks:
+
+- **Precision@k**: relevant chunks divided by k.
+- **Recall@k**: gold paragraphs found divided by gold paragraphs.
+- **MRR**: 1 divided by the rank of the first relevant chunk.
+- **Context precision**: average precision@k, as RAGAS defines it.
+- **nDCG@k**: computed with binary gain.
+
+Labels are per paragraph but results are chunks. When a long gold paragraph is split and several of its
+chunks are retrieved, recall, context precision and nDCG credit the paragraph once, at its first rank.
+Precision@k counts every gold chunk, because each one is useful context.
+
+With one gold paragraph per question, context precision equals MRR, and precision@5 is about 20% at best. So
+read recall and MRR first.
+
+Answers are scored with the official SQuAD normalisation, extended to Unicode punctuation. The answer
+metrics are exact match, token F1 and "contains the gold answer".
+
+### Live chat
+
+A question that matches a SQuAD dev question is scored against ground truth. You can try one with the "Try a
+labelled SQuAD question" button.
+
+Every other question, including all questions about uploads, is scored by an LLM judge
+(`qwen/qwen3.8-27b`). The judge labels the top 10 candidates in one Groq call:
+
+- Precision@k comes from its labels.
+- Recall@k is *pooled* recall: relevant chunks in the top k divided by relevant chunks among the 10 judged.
+  This is the TREC pooling approximation, because true recall would need every chunk labelled.
+
+The judge runs in the background. The answer is returned as soon as it is generated, and the scores appear
+when the judge finishes.
+
+### Latency
+
+Latency is wall-clock time per stage, stored per query in `QueryLog`. The dashboard shows p50 and p95 over
+the last 500 queries.
+
+Models are warmed up in the background when the page first loads, so the first question does not pay the
+ONNX cold start.
+
+## Chunking
+
+### Current strategy
+
+Chunks are made by a recursive character splitter ([`rag/pipeline/chunking.py`](rag/pipeline/chunking.py),
+`make_splitter`):
+
+- It tries the separators `\n\n`, `\n`, `. ` and a space, in that order.
+- Chunks are at most **1,200 characters** with **150 characters of overlap**. Change these with
+  `RAG_CHUNK_SIZE` and `RAG_CHUNK_OVERLAP`.
+- The document title is prepended to the text that gets embedded. This makes chunks like "He was born in
+  1879…" retrievable.
+- Point ids are deterministic (`uuid5` of source, document and chunk index), so re-running ingestion
+  updates points instead of duplicating them.
+
+### Why 1,200 characters
+
+This is the length of SQuAD passages in characters:
+
+| Mean | p50 | p90 | p99 | Max |
+|---|---|---|---|---|
+| 740 | 679 | 1,134 | 1,762 | 4,063 |
+
+This is how many passages a chunk size would split:
+
+| Chunk size | 300 | 500 | 800 | 1,000 | 1,200 | 1,500 |
+|---|---|---|---|---|---|---|
+| Passages longer than this | 19,848 (95%) | 18,075 (86%) | 6,953 (33%) | 3,421 (16%) | **1,649 (8%)** | 525 (3%) |
+
+At 1,200 characters only 8% of passages are split, so the corpus is close to one chunk per passage. That
+gives the LLM whole paragraphs and keeps answers intact. The cost is a longer prompt: k = 5 chunks are up to
+about 6,000 characters.
+
+### Planned experiment (help wanted)
+
+Chunk size has not been benchmarked yet. The plan is a `rag_benchmark_chunking` command, built like
+`rag_benchmark_embeddings`. It would rebuild a throwaway collection for each configuration from the 2,067
+dev passages and evaluate the same 500 questions, both with dense retrieval and with hybrid + rerank.
+
+| Configuration | Splitter | Size / overlap |
+|---|---|---|
+| Whole passage | none | – |
+| Current | recursive | 1,200 / 150 |
+| Medium | recursive | 800 / 100 |
+| Small | recursive | 500 / 75 |
+| Small, no overlap | recursive | 500 / 0 |
+| Tiny | recursive | 300 / 50 |
+| Sentence groups | 3 sentences | 1 sentence |
+
+For each configuration, report:
+
+- Retrieval quality: R@1, R@5, R@10, MRR and P@5.
+- Chunk count and average chunk length.
+- The context size sent to the LLM (k × average chunk length).
+- Ingestion time.
+
+Smaller chunks should raise precision and shrink the prompt, which saves Groq tokens. They may also split an
+answer from the sentence that gives it meaning, and they produce more points to embed and search.
+
+Relevance labels are per paragraph, and recall credits each paragraph once, so recall stays comparable
+across chunk sizes. The legacy app already implements five strategies in
+[`chat/services/chunking.py`](chat/services/chunking.py): recursive, character, token, sentence and
+semantic. The sentence and semantic splitters there are a starting point for porting.
 
 ## Architecture
 
@@ -19,7 +230,7 @@ Qdrant Cloud free tier), and answers come from Groq's free API.
  SQuAD v1.1 ──► rag_download_squad ──► passages.jsonl + questions.jsonl (gold labels)
                                              │
  uploads (PDF/TXT/MD) ──┐                    ▼
-                        ├──► chunk (recursive, 1200 chars, title header)
+                        ├──► chunk (recursive, 1,200 chars, title header)
                         │      ├─► dense:  snowflake-arctic-embed-m  (local ONNX, 768-d)
                         │      └─► sparse: BM25 (Qdrant IDF)
                         └──────────► Qdrant collection (named dense + sparse vectors, payload filters)
@@ -27,80 +238,20 @@ Qdrant Cloud free tier), and answers come from Groq's free API.
  question ─► embed ─► hybrid search (dense + BM25, RRF fusion, top 20)
                      ─► cross-encoder rerank (ms-marco-MiniLM-L-6, local) ─► top k
                      ─► Groq LLM (openai/gpt-oss-20b) with numbered, cited context
-                     ─► metrics: SQuAD ground truth, or LLM judge (qwen3, in the background)
+                     ─► metrics: SQuAD ground truth, or LLM judge (in the background)
                      ─► QueryLog ─► Dashboard
 ```
 
 | Component | Choice | Why |
 |---|---|---|
-| Dataset | SQuAD v1.1 train + dev paragraphs (20,958) | Every dev question comes with its gold paragraph and reference answers, so recall/precision and EM/F1 need no labelling. |
-| Embeddings | `snowflake/snowflake-arctic-embed-m` (Apache-2.0), via fastembed/ONNX | Best of 5 open models on this data (table below); no torch, no API. |
-| Sparse | `Qdrant/bm25` | Catches exact names/numbers dense vectors miss; fused with RRF. |
-| Reranker | `Xenova/ms-marco-MiniLM-L-6-v2` (Apache-2.0) | Small cross-encoder; tens of ms for 20 candidates once warm. |
-| Vector DB | Qdrant | Hybrid search, payload filters (per-user uploads), embedded mode for dev and a server/cloud for prod. |
-| LLM | Groq `openai/gpt-oss-20b` (answers), `qwen/qwen3.8-27b` (relevance judge) | Free tier; separate models draw on separate per-minute token budgets. |
+| Dataset | SQuAD v1.1 train + dev paragraphs (20,958) | Every dev question comes with its gold paragraph and reference answers, so no hand-built evaluation set is needed. |
+| Embeddings | `snowflake/snowflake-arctic-embed-m` (Apache-2.0), via fastembed/ONNX | Best of 5 open models on this data; runs on CPU without torch or an API. |
+| Sparse | `Qdrant/bm25` | Catches exact names and numbers; fused with dense results using RRF. |
+| Reranker | `Xenova/ms-marco-MiniLM-L-6-v2` (Apache-2.0) | Small cross-encoder that runs locally. |
+| Vector DB | Qdrant | Hybrid search and payload filters (per-user uploads); embedded for development, a server or Qdrant Cloud for production. |
+| LLM | Groq `openai/gpt-oss-20b` for answers, `qwen/qwen3.8-27b` for the relevance judge | Free tier. Separate models use separate per-minute token budgets. |
 
-### Embedding model selection
-
-Dense-only retrieval on the 2,067 SQuAD dev passages, 500 dev questions, same pipeline for each model
-(`python manage.py rag_benchmark_embeddings`):
-
-| Model | Recall@1 | Recall@5 | Recall@10 | MRR | Query embed p50 |
-|---|---|---|---|---|---|
-| BAAI/bge-small-en-v1.5 (previous default) | 65.8% | 88.8% | 92.6% | 0.752 | 21 ms |
-| ibm-granite/granite-embedding-small-english-r2 | 67.2% | 87.8% | 92.6% | 0.758 | 22 ms |
-| nomic-ai/nomic-embed-text-v1.5-Q | 65.4% | 88.4% | 93.6% | 0.745 | 39 ms |
-| BAAI/bge-base-en-v1.5 | 67.8% | 90.2% | 94.8% | 0.769 | 62 ms |
-| **snowflake/snowflake-arctic-embed-m** | **77.6%** | **93.2%** | **95.6%** | **0.839** | 60 ms |
-
-### Results on the full corpus
-
-20,958 passages (22,663 chunks), the same 500 held-out SQuAD dev questions for every run, k = 5,
-Qdrant server 1.20 on a laptop CPU (Ryzen 7 5800U, power-save governor). Reproduce with `rag_eval`.
-
-| Pipeline | Recall@1 | Recall@5 | Recall@10 | MRR | Context precision | nDCG@5 | Retrieval p50 / p95 |
-|---|---|---|---|---|---|---|---|
-| Before: bge-small, dense | 57.8% | 79.6% | 85.4% | 0.668 | 0.668 | 0.700 | 10 / 12 ms |
-| arctic-embed-m, dense | 72.2% | 89.2% | 92.0% | 0.789 | 0.789 | 0.815 | 27 / 33 ms |
-| + BM25 hybrid (RRF) | 77.0% | 93.2% | 95.6% | 0.839 | 0.839 | 0.863 | 27 / 32 ms |
-| **+ rerank top 20 (default)** | **84.4%** | **95.4%** | **96.8%** | **0.890** | **0.890** | **0.906** | 371 / 423 ms |
-| + rerank top 10 | 84.4% | 94.6% | 95.6% | 0.889 | 0.889 | 0.904 | 267 / 352 ms |
-
-Precision@5 is 16.3% for the baseline and 19.6% for the default pipeline, where 20% means one
-relevant chunk in five (each question has one gold passage). The cross-encoder costs about 330 ms on this CPU; `RAG_CANDIDATES=10` saves 40% of
-it for 0.8 points of recall@5.
-
-**Answers** (Groq `openai/gpt-oss-20b`, default pipeline, first 38 questions; the run stopped at the
-model's free daily request quota): exact match 28.9%, token F1 53.1%, contains the gold answer 78.9%;
-generation p50 566 ms with requests paced under the per-minute token limit. EM is low because the model
-answers in short sentences rather than bare SQuAD spans.
-
-**Ingestion**: 22,663 chunks in 30 min with arctic-embed-m (12.6 chunks/s; 92% of the time is CPU embedding)
-versus 12 min with bge-small. BM25 encoding and chunking take seconds, and upserts take about 2 minutes in
-embedded Qdrant. Copying finished vectors to a server takes about 10 s per collection (`rag_copy_store`).
-
-## How the metrics are computed
-
-* **Ground truth (SQuAD).** A SQuAD dev question is relevant to exactly one paragraph. For the top-k
-  chunks: precision@k = relevant chunks / k, recall@k = gold paragraphs found / gold paragraphs,
-  MRR = 1 / rank of the first relevant chunk, context precision = average precision@k (the RAGAS
-  definition), nDCG@k with binary gain. Results are chunks but labels are paragraphs: when a long gold
-  paragraph is split and several of its chunks are retrieved, recall, context precision and nDCG credit it
-  once, at its first rank, while precision@k counts every gold chunk. With one gold paragraph, context
-  precision therefore equals MRR, and precision@k is about 1/k at best (20% at k = 5), so read recall@k
-  and MRR first. Answers are scored with the official SQuAD
-  normalisation: exact match, token F1, and "contains gold answer" (fairer to a full-sentence answer).
-* **Live chat.** If the question matches a SQuAD dev question (try **Try a labelled SQuAD question**), it
-  is scored against ground truth. Anything else, including every question about uploads, is scored by
-  an LLM judge that labels the top 10 candidates in one Groq call: precision@k from its labels, and
-  *pooled* recall@k = relevant in top k / relevant among the 10 judged (TREC-style pooling; true recall
-  would need every chunk labelled). The judge runs in the background: the answer is returned as soon as it
-  is generated ("total" latency) and the scores appear when the judge finishes.
-* **Latency.** Wall-clock per stage, stored per query in `QueryLog`; the dashboard shows p50/p95 over the
-  last 500 queries. Models are warmed up in the background when the page first loads, so the first
-  question does not pay the ONNX cold start.
-
-## Quick start (local)
+## Quick start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -109,32 +260,35 @@ pip install -r requirements.txt
 cp .env.example .env    # then set GROQ_API_KEY (free at console.groq.com)
 python manage.py migrate
 
-python manage.py rag_download_squad          # ~40 MB, builds the corpus and labelled questions
-python manage.py rag_ingest_squad            # embeds + indexes all 20,958 passages
+python manage.py rag_download_squad          # about 40 MB; builds the corpus and the labelled questions
+python manage.py rag_ingest_squad            # embeds and indexes all 20,958 passages
 python manage.py rag_eval --modes dense,hybrid,hybrid_rerank --n 500
 python manage.py rag_eval --modes hybrid_rerank --n 500 --generate 60   # adds answer EM/F1 via Groq
 
-DEBUG=True python manage.py runserver        # http://127.0.0.1:8000  (dashboard: /#dashboard)
+python manage.py runserver                   # http://127.0.0.1:8000 (dashboard: /#dashboard)
 ```
 
-Ingestion speed is CPU-bound. On a laptop Ryzen 7 5800U in power-save mode it takes about 30 minutes
-for arctic-embed-m (12.6 chunks/s) and about 12 minutes for bge-small; a desktop CPU is several
-times faster. Re-running ingestion is safe: point ids are deterministic, so it upserts rather than duplicates.
+Ingestion is CPU-bound. It takes about 30 minutes on a laptop CPU and is several times faster on a desktop
+CPU. Re-running ingestion is safe.
 
-**Use a Qdrant server for real latency.** Without `QDRANT_URL`, Qdrant runs embedded in the Django
-process: fine for trying things out, but it searches in Python (hybrid search took about 440 ms at 22K
-points versus about 6 ms on the server) and only one process can open it, so you must stop
-`runserver` while ingestion or evaluation runs. Start a local server without Docker, then move existing data
-over without re-embedding:
+### Use a Qdrant server
+
+Without `QDRANT_URL`, Qdrant runs embedded in the Django process. That is fine for trying things out, but
+it has two limits:
+
+- Search is much slower: about 440 ms instead of about 6 ms at 22K points.
+- Only one process can open the store, so stop `runserver` while ingestion or evaluation runs.
+
+To start a local server without Docker and move existing data over without re-embedding:
 
 ```bash
-scripts/qdrant_local.sh &                                  # official static build, checksum-verified, 127.0.0.1 only
+scripts/qdrant_local.sh &          # official static build, checksum-verified, listens on 127.0.0.1 only
 echo "QDRANT_URL=http://127.0.0.1:6333" >> .env
 python manage.py rag_copy_store --to-url http://127.0.0.1:6333
 ```
 
-Alternatively run `docker compose up`, apply `k8s/qdrant.yaml`, or create a free Qdrant Cloud cluster and set
-`QDRANT_URL` and `QDRANT_API_KEY`.
+Other options are Docker Compose (below), `k8s/qdrant.yaml`, or a free Qdrant Cloud cluster with
+`QDRANT_URL` and `QDRANT_API_KEY` set.
 
 ### Docker Compose
 
@@ -146,128 +300,95 @@ docker compose exec web python manage.py rag_ingest_squad
 
 ### Configuration
 
-| Variable | Default | |
+| Variable | Default | Purpose |
 |---|---|---|
 | `GROQ_API_KEY` | – | Free key from console.groq.com. Without it, retrieval and its metrics still work. |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Answer model. |
+| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b` | Tried in order when a model hits its rate limit. |
+| `GROQ_TOKENS_PER_MINUTE` | 7000 | Pacing budget for `rag_eval --generate`. |
 | `RAG_JUDGE_MODEL` | `qwen/qwen3.8-27b` | Relevance judge for unlabelled questions. |
 | `RAG_EMBEDDING_MODEL` | `snowflake/snowflake-arctic-embed-m` | Any fastembed model; each model gets its own collection. |
-| `RAG_RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | |
+| `RAG_RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Cross-encoder reranker. |
 | `QDRANT_URL` / `QDRANT_API_KEY` | embedded at `DATA_DIR/qdrant` | Qdrant server or Qdrant Cloud. |
 | `RAG_TOP_K` / `RAG_CANDIDATES` | 5 / 20 | Chunks sent to the LLM / candidates reranked. |
-| `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | 1200 / 150 | Characters. |
-| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b` | Tried in order on rate limits. |
-| `GROQ_TOKENS_PER_MINUTE` | 7000 | Pacing budget for `rag_eval --generate`. |
+| `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | 1200 / 150 | In characters. |
+| `RAG_MAX_UPLOAD_MB` | 15 | Upload size limit. |
+| `DATA_DIR` | project folder | Database, uploads, datasets, model cache. |
 
 ### Groq free tier
 
-Limits are per model. In December 2026 the free tier allowed about **100 requests per day** and 8,000 tokens
-per minute per model; a RAG answer uses 1,000–1,500 tokens. The app handles this as follows:
+Limits are per model. In December 2026 they were about **100 requests per day** and 8,000 tokens per minute.
+One RAG answer uses 1,000–1,500 tokens. The app handles these limits as follows:
 
-* **Fallback chain** (`GROQ_FALLBACK_MODELS`, default `gpt-oss-120b`, `qwen3.8-27b`, `gpt-oss-20b`): when a
-  model reaches its daily limit, requests move to the next model, and the chat shows which model answered.
-  This roughly triples daily capacity.
-* Per-minute 429s with a short `retry-after` are waited out and retried on the same model.
-* The relevance judge uses a different model (`qwen3.8-27b`), but it is still one request per unlabelled
-  question. Untick "LLM judge" in the chat to save quota.
-* `rag_eval --generate N` pins a single model (metrics never mix models), paces itself under
-  `GROQ_TOKENS_PER_MINUTE` so the latency it records is not rate-limiter waiting, and stops cleanly at the
-  daily limit.
+- **Fallback chain**: when a model reaches its daily limit, requests move to the next model in
+  `GROQ_FALLBACK_MODELS`, which roughly triples daily capacity. The chat shows which model answered.
+- **Short per-minute limits**: a 429 with a short `retry-after` is waited out and retried on the same model.
+- **The relevance judge** uses one request per unlabelled question. Untick "LLM judge" in the chat to save
+  quota.
+- **`rag_eval --generate N`** pins one model, so the metrics never mix models. It paces itself under
+  `GROQ_TOKENS_PER_MINUTE` and stops cleanly at the daily limit.
 
 ## Project structure
 
 ```
-rag/                         production RAG app (served at /)
+rag/                            production RAG app (served at /)
   pipeline/
-    config.py                settings → RagSettings, per-model query/document prefixes
-    datasets.py              SQuAD download, corpus/question files, gold lookup
-    chunking.py              recursive splitter, deterministic point ids, title headers
-    embedders.py             fastembed dense / BM25 / cross-encoder, warm-up
-    store.py                 Qdrant collection, upsert, dense or hybrid (RRF) search, filters
-    ingest.py                batched ingestion with per-stage timings (SQuAD and uploads)
-    retrieval.py             embed → search → rerank
-    generation.py            Groq answer generation with citations
-    judge.py                 LLM relevance judge (pooled precision/recall)
-    metrics.py               precision/recall/MRR/AP/nDCG, SQuAD EM/F1, percentiles
-    service.py               one question end to end, logged to QueryLog
-    evaluation.py            offline evaluation runs (EvalRun)
-  management/commands/       rag_download_squad, rag_ingest_squad, rag_eval, rag_benchmark_embeddings, rag_copy_store
-scripts/qdrant_local.sh      local Qdrant server without Docker
-  templates/rag/workspace.html  chat + dashboard (single page)
-chat/                        original single-PDF chat, now at /legacy/
+    config.py                   settings → RagSettings, per-model query/document prefixes
+    datasets.py                 SQuAD download, corpus and question files, gold lookup
+    chunking.py                 recursive splitter, deterministic point ids, title headers
+    embedders.py                fastembed dense / BM25 / cross-encoder, warm-up
+    store.py                    Qdrant collections, upsert, dense or hybrid (RRF) search, filters
+    ingest.py                   batched ingestion with per-stage timings (SQuAD and uploads)
+    retrieval.py                embed → search → rerank
+    generation.py               Groq answers with citations, fallback and pacing
+    judge.py                    LLM relevance judge (pooled precision/recall)
+    metrics.py                  precision/recall/MRR/AP/nDCG, SQuAD EM/F1, percentiles
+    service.py                  one question end to end, logged to QueryLog
+    evaluation.py               offline evaluation runs (EvalRun)
+  management/commands/          rag_download_squad, rag_ingest_squad, rag_eval,
+                                rag_benchmark_embeddings, rag_copy_store, rag_export_results
+  templates/rag/workspace.html  chat and dashboard (single page)
+chat/                           original single-PDF chat, served at /legacy/
+docs/results/                   exported evaluation results
+scripts/qdrant_local.sh         local Qdrant server without Docker
+k8s/                            Kubernetes manifests (app and Qdrant)
 ```
-
-Run the tests with `python manage.py test rag chat`.
 
 ## Legacy PDF chat (`/legacy/`)
 
-The original per-PDF chat (FAISS index per document, configurable LLM, embedding and chunking
-providers) still works at `/legacy/`. It needs `RAG_CREDENTIAL_ENCRYPTION_KEY` to save provider keys:
-generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+The original per-PDF chat still works at `/legacy/`. It builds one FAISS index per document and lets you
+configure the LLM, embedding and chunking.
 
-### LLM settings
+- **LLM**: Gemini, OpenAI, Anthropic or Groq. Saved API keys are encrypted at rest, which requires
+  `RAG_CREDENTIAL_ENCRYPTION_KEY`. Generate one with
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- **Embeddings**: local Sentence Transformers (CPU or CUDA), Gemini or OpenAI. The measured dimension is
+  stored with each index, so mismatched vectors are rejected.
+- **Chunking**: recursive, character, token, sentence or semantic, with a preview before indexing. Sentence
+  and semantic splitting need the NLTK `punkt_tab` data, which the Docker image includes. For a local install:
+  ```bash
+  export NLTK_DATA="$HOME/.simple-rag-nltk"
+  python -m nltk.downloader -d "$NLTK_DATA" punkt_tab
+  ```
+- **Anonymous settings** belong to the browser session and move to your account when you log in. To remove
+  expired anonymous settings, schedule `python manage.py cleanup_rag_sessions`.
 
-The LLM settings panel supports Gemini, OpenAI, Anthropic, and Groq. Choose a
-provider and model (or enter a custom model), set generation options, test the
-connection, and save it. Select a saved configuration in the chat header to
-use it for answers; the legacy model selector remains available. Testing a
-connection makes a real provider request and may incur charges.
+## Contributing
 
-Saved LLM and hosted embedding credentials are encrypted at rest. Anonymous configurations belong to
-the current browser session and transfer to the account when that user logs
-in. Clearing session keys or logging out deletes remaining anonymous
-configurations; expired anonymous configurations can be removed by scheduling
-`python manage.py cleanup_rag_sessions`. Saved account configurations remain
-after logout. Clear a saved credential in the panel to disable its configuration.
-The existing Gemini/OpenAI session keys remain separate from saved
-configurations and support the legacy embeddings path. Authenticated users
-continue to use the server's `GOOGLE_API_KEY` for legacy embeddings.
+Contributions are welcome. Before opening a pull request:
 
-### Embedding settings
+1. Run the tests: `python manage.py test rag chat`.
+2. Keep pull requests small and focused. Include tests for behaviour changes, and include benchmark numbers
+   for retrieval changes.
+3. Never commit `.env`, databases, datasets or model files. They are git-ignored.
 
-Configure local Sentence Transformers, Gemini, or OpenAI embeddings in the
-embedding panel. Local models require no embedding API key; their first use
-downloads model weights and may be slow. Choose CPU or CUDA, optionally specify
-a model revision, and test to measure the actual dimension. The listed
-dimensions are indicative only. For reproducible local weights, use a fixed
-model commit rather than a moving branch or tag.
+Good places to start:
 
-Select an embedding configuration when uploading, then select matching
-settings in the chat header when querying that document. Configured indexes
-store embedding identity and measured dimension in `embedding.json`; mismatched
-or missing metadata is rejected rather than silently mixing vectors. Existing
-indexes continue to use legacy embeddings; full index manifests and reindexing
-are planned for a later milestone. Local embeddings still require an LLM
-configuration or legacy LLM credentials to generate answers.
+- The [chunking experiment](#planned-experiment-help-wanted) above.
+- DOCX and HTML uploads, or OCR for scanned PDFs.
+- Running the tests and a linter in CI.
+- Multilingual retrieval (for example Hindi) with a multilingual embedding model.
 
-### Chunking and preview
+## License
 
-The PDF UI supports recursive character, character, Hugging Face token,
-sentence-group, and semantic chunking. Save settings, select them at upload,
-and use **Preview chunks** to see example text, the count, and character-size
-statistics before indexing. Token sizes are measured in tokenizer tokens;
-sentence overlap is measured in sentences. Separator options use JSON, for
-example `{"separators":["\n\n","\n"," ",""]}` for recursive splitting or
-`{"separator":"\n\n"}` for character splitting. A tokenizer may download on
-first use.
-
-Sentence and semantic splitting require NLTK `punkt_tab` data. For a local
-installation, choose a private data directory and run:
-
-```bash
-mkdir -p "$HOME/.simple-rag-nltk"
-chmod 700 "$HOME/.simple-rag-nltk"
-export NLTK_DATA="$HOME/.simple-rag-nltk"
-python -m nltk.downloader -d "$NLTK_DATA" punkt_tab
-```
-
-Set `NLTK_DATA` whenever starting the app. The Docker image includes this
-data. Semantic chunking splits where adjacent sentence cosine similarity is
-below the configured threshold and enforces the character-size limit.
-Semantic preview embeds every sentence for exact boundaries and can incur API
-charges; other previews do not generate embeddings. Newly indexed documents
-also record their effective settings in `chunking.json`. Markdown header
-splitting is implemented in the service but is not offered for PDF uploads.
-
-## 📝 License
-MIT. SQuAD is distributed under CC BY-SA 4.0.
+The code is MIT-licensed (see [LICENSE](LICENSE)). The SQuAD v1.1 data is distributed under CC BY-SA 4.0.
