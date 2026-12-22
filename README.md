@@ -13,7 +13,7 @@ answer shows how long each stage took and how good the retrieval was.
 
 ## Features
 
-- **Two knowledge sources on one page**: the pre-loaded SQuAD corpus, or your own PDF, TXT and Markdown
+- **Two knowledge sources on one page**: the pre-loaded SQuAD corpus, or your own PDF, TXT, Markdown and DOCX
   uploads. Uploads are private to your browser session.
 - **Hybrid retrieval**: dense embeddings and BM25 fused with RRF, then a cross-encoder reranker.
 - **Cited answers** from Groq's free tier, with automatic fallback across models when a quota runs out.
@@ -229,7 +229,7 @@ semantic. The sentence and semantic splitters there are a starting point for por
 ```
  SQuAD v1.1 ──► rag_download_squad ──► passages.jsonl + questions.jsonl (gold labels)
                                              │
- uploads (PDF/TXT/MD) ──┐                    ▼
+ uploads (PDF/TXT/MD/DOCX) ──┐                    ▼
                         ├──► chunk (recursive, 1,200 chars, title header)
                         │      ├─► dense:  snowflake-arctic-embed-m  (local ONNX, 768-d)
                         │      └─► sparse: BM25 (Qdrant IDF)
@@ -385,7 +385,7 @@ Contributions are welcome. Before opening a pull request:
 Good places to start:
 
 - The [chunking experiment](#planned-experiment-help-wanted) above.
-- DOCX and HTML uploads, or OCR for scanned PDFs.
+- HTML uploads, or OCR for scanned PDFs.
 - Running the tests and a linter in CI.
 - Multilingual retrieval (for example Hindi) with a multilingual embedding model.
 
