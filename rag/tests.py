@@ -306,6 +306,47 @@ class UploadIndexTests(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         return self.client.post(reverse('rag:upload'), {'file': SimpleUploadedFile('a.txt', text)})
 
+    def _upload_docx(self, *paragraphs):
+        from io import BytesIO
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from docx import Document
+        document = Document()
+        for paragraph in paragraphs:
+            document.add_paragraph(paragraph)
+        buffer = BytesIO()
+        document.save(buffer)
+        return self.client.post(reverse('rag:upload'), {
+            'file': SimpleUploadedFile('sample.docx', buffer.getvalue()),
+        })
+
+    def test_docx_load_preserves_paragraphs(self):
+        from pathlib import Path
+        from docx import Document
+        from rag.pipeline.ingest import load_upload
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample.DOCX'
+            document = Document()
+            document.add_paragraph('First paragraph.')
+            document.add_paragraph('Second paragraph.')
+            document.save(path)
+            self.assertEqual(load_upload(path), [(None, 'First paragraph.\n\nSecond paragraph.')])
+
+    def test_docx_upload_is_indexed(self):
+        from rag.models import UploadedDocument
+        response = self._upload_docx('One paragraph.')
+        self.assertEqual(response.status_code, 200)
+        document = UploadedDocument.objects.get()
+        self.assertEqual((document.status, document.pages, document.chunks), ('READY', 1, 1))
+        self.assertEqual(self._points(), 1)
+
+    def test_empty_docx_fails_without_indexing(self):
+        from rag.models import UploadedDocument
+        response = self._upload_docx('   ')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('No extractable text found', response.json()['error'])
+        self.assertEqual(UploadedDocument.objects.get().status, 'FAILED')
+        self.assertEqual(self._points(), 0)
+
     def _points(self):
         from rag.pipeline.config import get_settings
         name = get_settings().upload_collection
