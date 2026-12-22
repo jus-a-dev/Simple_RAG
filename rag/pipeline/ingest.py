@@ -99,7 +99,7 @@ def ingest_squad(limit=None, batch_size=256, recreate=False, progress=None, conf
 
 
 def load_upload(path):
-    """Return a list of (page_number or None, text) for PDF/TXT/MD files."""
+    """Return a list of (page_number or None, text) for PDF/TXT/MD/DOCX files."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == '.pdf':
@@ -108,7 +108,11 @@ def load_upload(path):
         return [(number, page.extract_text() or '') for number, page in enumerate(reader.pages, start=1)]
     if suffix in ('.txt', '.md', '.markdown'):
         return [(None, path.read_text(encoding='utf-8', errors='replace'))]
-    raise IngestionError('Only PDF, TXT and Markdown files are supported.')
+    if suffix == '.docx':
+        from docx import Document
+        document = Document(str(path))
+        return [(None, '\n\n'.join(paragraph.text for paragraph in document.paragraphs))]
+    raise IngestionError('Only PDF, TXT, Markdown and DOCX files are supported.')
 
 
 def ingest_upload(document, config=None):

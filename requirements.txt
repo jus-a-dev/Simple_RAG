@@ -8,6 +8,7 @@ langchain-anthropic
 langchain-groq
 langchain-text-splitters
 pypdf
+python-docx
 faiss-cpu
 python-dotenv
 django-environ

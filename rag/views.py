@@ -22,7 +22,7 @@ from .pipeline.service import answer_question, query_quality
 logger = logging.getLogger(__name__)
 
 OWNER_KEY = 'rag_owner'
-ALLOWED_SUFFIXES = {'.pdf', '.txt', '.md', '.markdown'}
+ALLOWED_SUFFIXES = {'.pdf', '.txt', '.md', '.markdown', '.docx'}
 STAGES = ('embed', 'search', 'rerank', 'retrieval', 'generate', 'total', 'judge')
 
 
@@ -119,7 +119,7 @@ def api_upload(request):
     if not uploaded:
         return JsonResponse({'error': 'Choose a file to upload.'}, status=400)
     if Path(uploaded.name).suffix.lower() not in ALLOWED_SUFFIXES:
-        return JsonResponse({'error': 'Upload a PDF, TXT or Markdown file.'}, status=400)
+        return JsonResponse({'error': 'Upload a PDF, TXT, Markdown or DOCX file.'}, status=400)
     if uploaded.size > config.max_upload_mb * 1024 * 1024:
         return JsonResponse({'error': f'Files are limited to {config.max_upload_mb} MB.'}, status=400)
     document = UploadedDocument.objects.create(
