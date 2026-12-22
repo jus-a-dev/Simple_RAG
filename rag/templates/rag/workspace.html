@@ -141,8 +141,8 @@ td.num, th.num { text-align: right; white-space: nowrap; }
         <p class="muted">Questions from the SQuAD dev set are scored against ground truth; any other question is scored by the LLM judge.</p>
       </div>
       <div id="upload-tools" hidden>
-        <div class="drop" id="drop" tabindex="0">Drop a PDF, TXT or MD file<br><span class="muted">or click to choose (max {{ config.max_upload_mb }} MB)</span></div>
-        <input type="file" id="file" accept=".pdf,.txt,.md,.markdown" hidden>
+        <div class="drop" id="drop" tabindex="0">Drop a PDF, TXT, MD or DOCX file<br><span class="muted">or click to choose (max {{ config.max_upload_mb }} MB)</span></div>
+        <input type="file" id="file" accept=".pdf,.txt,.md,.markdown,.docx" hidden>
         <p class="muted" id="upload-status"></p>
         <div class="row"><label for="doc-filter">Search in</label>
           <select id="doc-filter"><option value="">All my documents</option></select></div>
